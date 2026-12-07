@@ -1,0 +1,79 @@
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: -apple-system, 'Segoe UI', Roboto, sans-serif;
+  background: #f2f4f7;
+  color: #1c1c1e;
+}
+.login-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.login-card {
+  background: #fff;
+  padding: 32px 28px;
+  border-radius: 12px;
+  box-shadow: 0 4px 20px rgba(0,0,0,.06);
+  width: 100%;
+  max-width: 380px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.login-card h1 { margin: 0; font-size: 22px; }
+.subtitle { margin: 0 0 8px; color: #667; font-size: 14px; }
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: #455;
+}
+input {
+  padding: 10px 12px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  font-size: 14px;
+}
+input:focus { outline: 2px solid #2f6fed; border-color: transparent; }
+button {
+  background: #2f6fed;
+  color: #fff;
+  border: 0;
+  border-radius: 8px;
+  padding: 11px 16px;
+  font-size: 15px;
+  cursor: pointer;
+}
+button:disabled { background: #a7bdf4; cursor: not-allowed; }
+.error {
+  background: #fde8e8;
+  color: #b42318;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.hint { color: #889; font-size: 12px; margin: 0; }
+.hint code { background: #eef1f6; padding: 1px 5px; border-radius: 4px; }
+
+.dashboard { min-height: 100vh; background: #f2f4f7; }
+.dashboard header {
+  background: #fff;
+  padding: 12px 24px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid #e5e7eb;
+}
+.role-badge {
+  background: #eef1f6;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: #455;
+}
+.dashboard main { max-width: 720px; margin: 24px auto; padding: 0 24px; }
+.loader { padding: 40px; text-align: center; color: #667; }

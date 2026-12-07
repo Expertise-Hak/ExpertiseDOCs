@@ -1,0 +1,17 @@
+# зависимости
+node_modules/
+*/node_modules/
+
+# сборка
+dist/
+build/
+
+# переменные окружения (секреты!)
+.env
+.env.local
+.env.*.local
+
+# логи и кэш
+*.log
+.vite/
+.DS_Store
