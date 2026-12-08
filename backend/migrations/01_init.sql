@@ -29,14 +29,24 @@ CREATE TABLE experts (
     load INT NOT NULL
 );
 
+CREATE TYPE form_status AS ENUM (
+    'draft',
+    'submitted',
+    'under_review',
+    'approved',
+    'rejected'
+);
+
 CREATE TABLE forms (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    type text NOT NULL,
+    author_id bigint NOT NULL REFERENCES users(id),
+    type text,
     coauthors_id bigint[],
-    publication_place text NOT NULL,
-    publication_date date NOT NULL,
-    field text NOT NULL,
-    files_id bigint[] NOT NULL
+    publication_place text,
+    publication_date date,
+    field text,
+    files_id bigint[],
+    status form_status NOT NULL DEFAULT 'draft'
 );
 
 CREATE TYPE file_type AS ENUM ('material', 'research', 'theses');

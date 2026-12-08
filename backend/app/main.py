@@ -17,7 +17,17 @@ app = FastAPI(
 )
 
 
-@app.post("/register", response_model=UserOut, status_code=201, tags=["Auth"])
+@app.post("/register", response_model=UserOut, status_code=201, tags=["Auth"], summary="Регистрация нового пользователя", description="Пользователю автоматически назначается роль автора", responses={
+        201: {
+            "description": "Пользователь успешно зарегистрирован"
+        },
+        409: {
+            "description": "Пользователь с такой почтой уже существует"
+        },
+        500: {
+            "description": "Внутренняя ошибка сервера"
+        }
+    })
 def register(
     data: UserRegister,
     db: Session = Depends(get_db)
@@ -56,7 +66,17 @@ def register(
         role=default_role.code
     )
 
-@app.post("/login", response_model=TokenResponse, tags=["Auth"])
+@app.post("/login", response_model=TokenResponse, tags=["Auth"], summary="Авторизация пользователя", responses={
+        201: {
+            "description": "Пользователь успешно авторизован"
+        },
+        401: {
+            "description": "Неверная информация"
+        },
+        403: {
+            "description": "Доступ запрещен"
+        }
+    })
 def login(
     data: UserLogin,
     db: Session = Depends(get_db)
@@ -86,7 +106,17 @@ def login(
     return create_tokens(user.id, user.role.code)
 
 
-@app.post("/refresh", response_model=TokenResponse, tags=["Auth"], summary="Обновление Access-токена")
+@app.post("/refresh", response_model=TokenResponse, tags=["Auth"], summary="Обновление Access-токена", responses={
+        201: {
+            "description": "Токен успешно обновлен"
+        },
+        401: {
+            "description": "Неверные данные"
+        },
+        403: {
+            "description": "Доступ запрещен"
+        }
+    })
 def refresh_token(data: RefreshRequest, db: Session = Depends(get_db)):
     try:
         payload = jwt.decode(data.refresh_token, SECRET_KEY, algorithms=[ALGORITHM])
@@ -117,8 +147,17 @@ def get_me(current_user: User = Depends(get_current_user)):
     return UserOut(id=current_user.id, email=current_user.email, role=current_user.role.code)
 
 
-@app.patch("/admin/users/{user_id}/role", response_model=UserOut, tags=["Admin"],
-           summary="Изменить роль пользователя (для администраторов)")
+@app.patch("/admin/users/{user_id}/role", response_model=UserOut, tags=["Admin"], summary="Изменение роли пользователя (для администраторов)", responses={
+        201: {
+            "description": "Роль успешно изменена"
+        },
+        404: {
+            "description": "Пользователь не найден"
+        },
+        409: {
+            "description": "Указанная роль не существует"
+        }
+    })
 def update_user_role(
         user_id: int,
         data: RoleUpdate,
@@ -138,7 +177,17 @@ def update_user_role(
     db.refresh(user)
     return UserOut(id=user.id, email=user.email, role=role.code)
 
-@app.patch("/admin/users/{user_id}/status", response_model=UserOut, tags=["Admin"], summary="Заблокировать пользователя (для администраторов)")
+@app.patch("/admin/users/{user_id}/status", response_model=UserOut, tags=["Admin"], summary="Блокировка пользователя (для администраторов)", responses={
+        201: {
+            "description": "Пользователь успешно заблокирован"
+        },
+        400: {
+            "description": "Некорректный статус"
+        },
+        404: {
+            "description": "Пользователь не найден"
+        }
+    })
 def update_user_status(
     user_id: int,
     data: UserStatusUpdate,
@@ -151,7 +200,7 @@ def update_user_status(
     if not user:
         raise HTTPException(
             status_code=404,
-            detail="USER_NOT_FOUND"
+            detail="Пользователь не найден"
         )
 
     try:
@@ -159,7 +208,7 @@ def update_user_status(
     except ValueError:
         raise HTTPException(
             status_code=400,
-            detail="INVALID_STATUS"
+            detail="Некорректный статус"
         )
     user.status = new_status
 
