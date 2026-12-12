@@ -11,21 +11,31 @@ export function DashboardPage() {
   const { user, signOut } = useAuth();
   if (!user) return null;
 
+  const roleLabel = ROLE_LABELS[user.role] ?? user.role;
+
   return (
     <div className="dashboard">
-      <header>
-        <div>
-          <strong>{user.fullName}</strong>{' '}
-          <span className="role-badge">{ROLE_LABELS[user.role] ?? user.role}</span>
+      <header className="dashboard-header">
+        <div className="dashboard-header-left">
+          <div className="dashboard-brand">✦</div>
+          <div className="dashboard-user">
+            <strong>{user.fullName}</strong>
+            <span className="role-badge">{roleLabel}</span>
+          </div>
         </div>
-        <button onClick={signOut}>Выйти</button>
+        <button className="logout-button" onClick={signOut}>
+          Выйти
+        </button>
       </header>
-      <main>
+
+      <main className="dashboard-main">
         <h1>Личный кабинет</h1>
         <p>
-          Вы вошли как <b>{ROLE_LABELS[user.role] ?? user.role}</b>.
+          Вы вошли как <strong>{roleLabel}</strong>.
         </p>
-        <p>Здесь будет интерфейс вашей роли — см. юзер-стори.</p>
+        <div className="dashboard-card">
+          <p>Здесь будет интерфейс вашей роли — см. юзер-стори.</p>
+        </div>
       </main>
     </div>
   );

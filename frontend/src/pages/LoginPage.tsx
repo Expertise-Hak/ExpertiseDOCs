@@ -17,7 +17,6 @@ export function LoginPage() {
 
     try {
       await signIn(username.trim(), password);
-      // Успех — AuthContext обновит user, App перерисуется на Dashboard
     } catch (err) {
       if (err instanceof ApiError) {
         switch (err.code) {
@@ -34,7 +33,6 @@ export function LoginPage() {
             setError('Нет связи с сервером. Проверьте соединение.');
             break;
           default:
-            // Для всего остального — сообщение с бэка как есть
             setError(err.message);
         }
       } else {
@@ -47,48 +45,68 @@ export function LoginPage() {
 
   return (
     <div className="login-page">
-      <form className="login-card" onSubmit={handleSubmit}>
-        <h1>Экспертиза-Сириус</h1>
-        <p className="subtitle">Вход через корпоративный SSO Университета</p>
+      <div className="login-container">
+        <header className="login-header">
+          <div className="brand-mark">✦</div>
+          <h1>Университет «Сириус»</h1>
+          <p className="subtitle">Экспертиза-Сириус</p>
+        </header>
 
-        <label>
-          Корпоративный логин
-          <input
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            autoComplete="username"
-            required
-            disabled={loading}
-          />
-        </label>
+        <form className="login-card" onSubmit={handleSubmit}>
+          <h2>Вход в систему</h2>
+          <p className="card-hint">Используйте корпоративную учётную запись</p>
 
-        <label>
-          Пароль
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            autoComplete="current-password"
-            required
-            disabled={loading}
-          />
-        </label>
-
-        {error && (
-          <div className="error" role="alert">
-            {error}
+          <div className="input-group">
+            <label htmlFor="username">Корпоративный логин</label>
+            <input
+              id="username"
+              type="text"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              autoComplete="username"
+              required
+              disabled={loading}
+              placeholder="Введите логин"
+            />
           </div>
-        )}
 
-        <button type="submit" disabled={loading || !username || !password}>
-          {loading ? 'Входим…' : 'Войти'}
-        </button>
+          <div className="input-group">
+            <label htmlFor="password">Пароль</label>
+            <input
+              id="password"
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="current-password"
+              required
+              disabled={loading}
+              placeholder="Введите пароль"
+            />
+          </div>
 
-        <p className="hint">
-          Тестовые учётки: <code>author</code>, <code>secretary</code>,{' '}
-          <code>expert</code>, <code>admin</code> · пароль <code>password</code>
-        </p>
-      </form>
+          {error && (
+            <div className="error" role="alert">
+              {error}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            className="login-button"
+            disabled={loading || !username || !password}
+          >
+            {loading ? 'Входим…' : 'Войти'}
+          </button>
+
+          <p className="demo-hint">
+            Демо-доступ: <code>author|admin|expert|secretary|blocked|norole</code> / <code>password</code>
+          </p>
+        </form>
+
+        <footer className="login-footer">
+          <p>Научно-технологический университет «Сириус»</p>
+        </footer>
+      </div>
     </div>
   );
 }
