@@ -25,9 +25,14 @@ services:
     environment:
       DATABASE_URL: postgresql://postgres:password@db:5432/auth_db
       SECRET_KEY: ${SECRET_KEY}
+      STORAGE_DIR: /app/storage
+      AUTO_CREATE_TABLES: "true"
+    volumes:
+      - uploads:/app/storage
     depends_on:
       db:
         condition: service_healthy
 
 volumes:
   postgres_data:
+  uploads:

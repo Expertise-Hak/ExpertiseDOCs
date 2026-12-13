@@ -1,14 +1,10 @@
 import enum
 
 from sqlalchemy import (
-    Column,
-    Integer,
-    BigInteger,
-    String,
-    ForeignKey,
-    Date,
-    DateTime,
-    Enum,
+    Column, Integer, BigInteger,
+    String, Text, ForeignKey,
+    Date, DateTime, Boolean,
+    Enum, CheckConstraint, UniqueConstraint, func
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import declarative_base, relationship
@@ -34,13 +30,36 @@ class FileType(enum.StrEnum):
     RESEARCH = "research"
     THESES = "theses"
 
+
 class FormStatus(enum.StrEnum):
     DRAFT = "draft"
     SUBMITTED = "submitted"
+    VALUES_CHECK = "values_check"
+    ACCEPTED = "accepted"
     UNDER_REVIEW = "under_review"
+    AWAITING_APPROVEMENT = "awaiting_approvement"
     APPROVED = "approved"
     REJECTED = "rejected"
+    ARCHIVED = "archived"
 
+
+class AssignmentStatus(str, enum.Enum):
+    ACTIVE = 'active'
+    COMPLETED = 'completed'
+    REPLACED = 'replaced'
+    CANCELLED = 'cancelled'
+
+
+class ReviewStatus(str, enum.Enum):
+    DRAFT = 'draft'
+    SUBMITTED = 'submitted'
+    WITHDRAWN = 'withdrawn'
+
+class ConclusionStatus(enum.Enum):
+    DRAFT = "draft"
+    SUBMITTED = "submitted"
+    CONFIRMED = "confirmed"
+    REJECTED = "rejected"
 
 class Role(Base):
     __tablename__ = "roles"
@@ -54,81 +73,174 @@ class User(Base):
     __tablename__ = "users"
     id = Column(BigInteger, primary_key=True)
     full_name = Column(String, nullable=False)
-    role_id = Column(
-        Integer,
-        ForeignKey("roles.id", ondelete="RESTRICT"),
-        nullable=True
-    )
+    role_id = Column(Integer, ForeignKey("roles.id", ondelete="RESTRICT"), nullable=True)
     email = Column(String, unique=True, nullable=False)
     password_hash = Column(String(255), nullable=False)
-    status = Column(
-        Enum(UserStatus, name="user_status"),
-        nullable=False,
-        default=UserStatus.ACTIVE
-    )
+    status = Column(Enum(UserStatus, name="user_status"), nullable=False, default=UserStatus.ACTIVE)
     last_login = Column(DateTime(timezone=True), nullable=True)
     role = relationship("Role", back_populates="users")
 
 
-class Expert(Base):
-    __tablename__ = "experts"
+class Field(Base):
+    __tablename__ = 'fields'
     id = Column(BigInteger, primary_key=True)
-    full_name = Column(String, nullable=False)
-    work_position = Column(String, nullable=False)
-    subdivision = Column(String, unique=True, nullable=False)
-    fields = Column(ARRAY(String), nullable=False)
-    status = Column(
-        Enum(ExpertStatus, name="expert_status"),
-        nullable=False
-    )
-    substitute = Column(
-        BigInteger,
-        ForeignKey("experts.id", ondelete="RESTRICT"),
-        nullable=True
-    )
-    load = Column(Integer, nullable=False)
-    substitute_expert = relationship(
-        "Expert",
-        remote_side="Expert.id"
-    )
+    code = Column(String(100), unique=True, nullable=False)
+    name = Column(String(255), nullable=False)
+    description = Column(Text)
+    is_active = Column(Boolean, nullable=False, default=True)
 
 
-class Form(Base):
-    __tablename__ = "forms"
+class MaterialType(Base):
+    __tablename__ = 'material_types'
     id = Column(BigInteger, primary_key=True)
-    author = Column(
-        BigInteger,
-        ForeignKey("users.id", ondelete="RESTRICT"),
-        nullable=True
-    )
-    type = Column(String, nullable=False)
-    coauthors_id = Column(ARRAY(BigInteger))
-    publication_place = Column(String, nullable=False)
-    publication_date = Column(Date, nullable=False)
-    field = Column(String, nullable=False)
-    files_id = Column(ARRAY(BigInteger), nullable=False)
-    status = Column(
-        Enum(FormStatus, name="form_status"),
-        nullable=False,
-        default=UserStatus.DRAFT
-    )
+    code = Column(String(100), unique=True, nullable=False)
+    name = Column(String(255), nullable=False)
+    is_active = Column(Boolean, nullable=False, default=True)
 
 
-class Files(Base):
-    __tablename__ = "files"
+class ReturnReason(Base):
+    __tablename__ = "return_reasons"
+
     id = Column(BigInteger, primary_key=True)
-    name = Column(String, nullable=False)
-    type = Column(
-        Enum(FileType, name="file_type"),
-        nullable=False
-    )
-    size = Column(Integer, nullable=False)
-    checksum = Column(String, nullable=False)
+    code = Column(String(100), unique=True, nullable=False)
+    name = Column(String(255), nullable=False)
+    is_active = Column(Boolean, nullable=False, default=True)    
 
 
 class Coauthor(Base):
-    __tablename__ = "coauthors"
+    __tablename__ = 'coauthors'
     id = Column(BigInteger, primary_key=True)
-    full_name = Column(String, nullable=False)
-    organization = Column(String, nullable=False)
-    work_position = Column(String, nullable=False)
+    full_name = Column(String(255), nullable=False)
+    organization = Column(String(255), nullable=False, default='')
+    work_position = Column(String(255), nullable=False, default='')
+
+
+class StoredFile(Base):
+    __tablename__ = 'files'
+    id = Column(BigInteger, primary_key=True)
+    name = Column(String(500), nullable=False)
+    type = Column(Enum(FileType, name='file_type'), nullable=False)
+    size = Column(BigInteger, nullable=False)
+    checksum = Column(String(64), nullable=False)
+    storage_path = Column(Text, nullable=False)
+    uploaded_by = Column(BigInteger, ForeignKey('users.id'), nullable=False)
+
+
+class Form(Base):
+    __tablename__ = 'forms'
+    id = Column(BigInteger, primary_key=True)
+    author_id = Column(BigInteger, ForeignKey('users.id', ondelete='RESTRICT'), nullable=False)
+    type = Column(String(100))
+    coauthors_id = Column(ARRAY(BigInteger), nullable=False, default=list)
+    language = Column(String(50), nullable=False, default='ru')
+    direction = Column(String(255))
+    publication_place = Column(String(500))
+    publication_date = Column(Date)
+    field_id = Column(BigInteger, ForeignKey('fields.id', ondelete='RESTRICT'))
+    files_id = Column(ARRAY(BigInteger), nullable=False, default=list)
+    status = Column(Enum(FormStatus, name='form_status'), nullable=False, default=FormStatus.DRAFT)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    submitted_at = Column(DateTime(timezone=True))
+    is_critical = Column(Boolean, nullable=False, default=False)
+    critical_since = Column(DateTime(timezone=True))
+    author = relationship('User', back_populates='forms')
+    field = relationship('Field')
+    returns = relationship('FormReturn')
+    assignments = relationship('FormAssignment')
+    final_conclusions = relationship("FinalConclusion", back_populates="form")
+    __table_args__ = (
+        CheckConstraint(
+            """
+            status NOT IN (
+                'submitted', 'values_check', 'accepted', 'under_review',
+                'awaiting_approvement', 'approved', 'archived'
+            ) OR (
+                author_id IS NOT NULL
+                AND type IS NOT NULL
+                AND publication_place IS NOT NULL
+                AND publication_date IS NOT NULL
+                AND field_id IS NOT NULL
+            )
+            """,
+            name="form_complete",
+        ),
+    )
+
+
+class Expert(Base):
+    __tablename__ = 'experts'
+    id = Column(BigInteger, primary_key=True)
+    user_id = Column(BigInteger, ForeignKey('users.id', ondelete='RESTRICT'), unique=True)
+    full_name = Column(String(255), nullable=False)
+    work_position = Column(String(255), nullable=False)
+    subdivision = Column(String(255), nullable=False)
+    fields = Column(ARRAY(BigInteger), nullable=False, default=list)
+    status = Column(Enum(ExpertStatus, name='expert_status', values_callable=lambda enum_cls: [e.value for e in enum_cls]), nullable=False, default=ExpertStatus.AVAILABLE)
+    substitute = Column(BigInteger, ForeignKey('experts.id', ondelete='RESTRICT'))
+    load = Column(Integer, nullable=False, default=0)
+    user = relationship('User')
+    substitute_expert = relationship("Expert", remote_side=[id])
+
+class FormAssignment(Base):
+    __tablename__ = 'form_assignments'
+    id = Column(BigInteger, primary_key=True)
+    form_id = Column(BigInteger, ForeignKey('forms.id', ondelete='RESTRICT'))
+    expert_id = Column(BigInteger, ForeignKey('experts.id', ondelete='RESTRICT'), nullable=False)
+    assigned_by = Column(BigInteger, ForeignKey('users.id'), nullable=False)
+    assigned_at = Column(DateTime(timezone=True), server_default=func.now())
+    status = Column(Enum(AssignmentStatus, name='assignment_status', values_callable=lambda enum_cls: [e.value for e in enum_cls]), nullable=False, default=AssignmentStatus.ACTIVE)
+
+
+class ReviewOption(Base):
+    __tablename__ = 'review_options'
+    id = Column(BigInteger, primary_key=True)
+    code = Column(String(100), unique=True, nullable=False)
+    label = Column(String(500), nullable=False)
+    description = Column(Text)
+    is_active = Column(Boolean, nullable=False, default=True)
+    sort_order = Column(Integer, nullable=False, default=0)
+
+
+class ExpertReview(Base):
+    __tablename__ = 'expert_reviews'
+    id = Column(BigInteger, primary_key=True)
+    assignment_id = Column(BigInteger, ForeignKey('form_assignments.id', ondelete='RESTRICT'), unique=True, nullable=False)
+    reason = Column(Text)
+    status = Column(Enum(ReviewStatus, name='review_status', values_callable=lambda enum_cls: [e.value for e in enum_cls]), nullable=False, default=ReviewStatus.DRAFT)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+    submitted_at = Column(DateTime(timezone=True))
+    options = relationship('ExpertReviewOption', cascade='all, delete-orphan')
+
+
+class ExpertReviewOption(Base):
+    __tablename__ = 'expert_review_options'
+    review_id = Column(BigInteger, ForeignKey('expert_reviews.id', ondelete='CASCADE'), primary_key=True)
+    option_id = Column(BigInteger, ForeignKey('review_options.id', ondelete='RESTRICT'), primary_key=True)
+    option = relationship('ReviewOption')
+
+
+class FormReturn(Base):
+    __tablename__ = 'form_returns'
+    id = Column(BigInteger, primary_key=True)
+    form_id = Column(BigInteger, ForeignKey('forms.id', ondelete='RESTRICT'), nullable=False)
+    secretary_id = Column(BigInteger, ForeignKey('users.id'), nullable=False)
+    reason = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    resolved_at = Column(DateTime(timezone=True))
+
+
+class FinalConclusion(Base):
+    __tablename__ = 'final_conclusions'
+    id = Column(BigInteger, primary_key=True)
+    form_id = Column(BigInteger, ForeignKey('forms.id', ondelete='RESTRICT'), nullable=False)
+    version = Column(Integer, nullable=False, default=1)
+    prepared_by = Column(BigInteger, ForeignKey('users.id'), nullable=False)
+    content = Column(Text)
+    status = Column(String(30), nullable=False, default='draft')
+    confirmed_by = Column(BigInteger, ForeignKey('users.id'))
+    confirmed_at = Column(DateTime(timezone=True))
+    rejection_reason = Column(Text)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    __table_args__ = (UniqueConstraint('form_id', 'version'),)

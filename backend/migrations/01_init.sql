@@ -13,7 +13,7 @@ CREATE TABLE users (
     email text UNIQUE NOT NULL,
     password_hash VARCHAR(255) NOT NULL,
     status user_status NOT NULL DEFAULT 'active',
-    last_login timestamp with time zone
+    last_login TIMESTAMPTZ
 );
 
 CREATE TYPE expert_status AS ENUM ('available', 'vacation', 'business_trip', 'inactive');
