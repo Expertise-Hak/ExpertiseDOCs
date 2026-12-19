@@ -5,7 +5,7 @@ import { ApiError } from '../api/client';
 
 export function LoginPage() {
   const { signIn } = useAuth();
-  const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -16,18 +16,15 @@ export function LoginPage() {
     setLoading(true);
 
     try {
-      await signIn(username.trim(), password);
+      await signIn(email.trim(), password);
     } catch (err) {
       if (err instanceof ApiError) {
         switch (err.code) {
-          case 'INVALID_CREDENTIALS':
-            setError('Неверный логин или пароль');
+          case 'UNAUTHORIZED':
+            setError('Неверный email или пароль');
             break;
-          case 'USER_BLOCKED':
-            setError('Доступ заблокирован, обратитесь к администратору');
-            break;
-          case 'NO_ROLE':
-            setError('Обратитесь к администратору для назначения роли');
+          case 'HTTP_ERROR':
+            setError(err.message);
             break;
           case 'NETWORK_ERROR':
             setError('Нет связи с сервером. Проверьте соединение.');
@@ -57,16 +54,16 @@ export function LoginPage() {
           <p className="card-hint">Используйте корпоративную учётную запись</p>
 
           <div className="input-group">
-            <label htmlFor="username">Корпоративный логин</label>
+            <label htmlFor="email">Корпоративный email</label>
             <input
-              id="username"
-              type="text"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              autoComplete="username"
+              id="email"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              autoComplete="email"
               required
               disabled={loading}
-              placeholder="Введите логин"
+              placeholder="user@example.com"
             />
           </div>
 
@@ -93,13 +90,13 @@ export function LoginPage() {
           <button
             type="submit"
             className="login-button"
-            disabled={loading || !username || !password}
+            disabled={loading || !email || !password}
           >
             {loading ? 'Входим…' : 'Войти'}
           </button>
 
           <p className="demo-hint">
-            Демо-доступ: <code>author|admin|expert|secretary|blocked|norole</code> / <code>password</code>
+            Демо-доступ: <code>author@example.com</code> / <code>password</code>
           </p>
         </form>
 

@@ -7,7 +7,7 @@ import type { User } from '../types';
 interface AuthState {
   user: User | null;
   loading: boolean;
-  signIn: (username: string, password: string) => Promise<void>;
+  signIn: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
 }
 
@@ -17,26 +17,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // 1. Подписываемся: при 401 обнуляем user
   useEffect(() => {
     setUnauthorizedHandler(() => setUser(null));
   }, []);
 
-  // 2. При монтировании восстанавливаем сессию из токена
-  useEffect(() => {
-    if (!getToken()) {
-      setLoading(false);
-      return;
-    }
-    fetchMe()
-      .then(setUser)
-      .catch(() => setToken(null)) // токен битый/протух
-      .finally(() => setLoading(false));
-  }, []);
+useEffect(() => {
+  if (!getToken()) {
+    setLoading(false);
+    return;
+  }
+  fetchMe()
+    .then(setUser)
+    .catch(() => setToken(null))
+    .finally(() => setLoading(false));
+}, []);
 
-  const signIn = useCallback(async (username: string, password: string) => {
-    const { user } = await apiLogin(username, password);
-    setUser(user);
+  const signIn = useCallback(async (email: string, password: string) => {
+    await apiLogin(email, password);
+    const me = await fetchMe();
+    setUser(me);
   }, []);
 
   const signOut = useCallback(async () => {

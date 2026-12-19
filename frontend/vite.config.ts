@@ -6,7 +6,13 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': 'http://localhost:4000',
+      '/login': 'http://localhost:8000',
+      '/register': 'http://localhost:8000',
+      '/refresh': 'http://localhost:8000',
+      '/me': 'http://localhost:8000',
+      '/fields': 'http://localhost:8000',
+      '/forms': 'http://localhost:8000',
+      '/files': 'http://localhost:8000',
     },
   },
 });

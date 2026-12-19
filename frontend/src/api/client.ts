@@ -1,7 +1,6 @@
-const API_BASE = ''; // пусто — потому что Vite проксирует /api на бэкенд
+const API_BASE = '';
 const TOKEN_KEY = 'expertise_token';
 
-// ─── Работа с токеном ──────────────────────────────────────────
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
 }
@@ -11,7 +10,6 @@ export function setToken(token: string | null) {
   else localStorage.removeItem(TOKEN_KEY);
 }
 
-// ─── Ошибка с кодом (чтобы отличать 401 от 403 от чего угодно) ─
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -23,14 +21,11 @@ export class ApiError extends Error {
   }
 }
 
-// ─── Колбэк "токен протух, разлогинь" ──────────────────────────
-// AuthContext подпишется на это, чтобы сбросить user в null.
 let onUnauthorized: (() => void) | null = null;
 export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;
 }
 
-// ─── Универсальный запрос ──────────────────────────────────────
 export async function apiRequest<T>(
   path: string,
   options: RequestInit = {},
@@ -39,29 +34,25 @@ export async function apiRequest<T>(
   const headers = new Headers(options.headers);
   headers.set('Accept', 'application/json');
 
-  // Если отправляем тело — говорим, что это JSON
-  if (options.body && !headers.has('Content-Type')) {
+  // Не ставим Content-Type для FormData — браузер сам поставит multipart/form-data
+  if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  // Прикладываем токен, если он есть
   if (token) headers.set('Authorization', `Bearer ${token}`);
 
   let response: Response;
   try {
     response = await fetch(`${API_BASE}${path}`, { ...options, headers });
   } catch {
-    // fetch не смог достучаться (нет сети, бэкенд лежит)
     throw new ApiError(0, 'NETWORK_ERROR', 'Нет связи с сервером');
   }
 
-  // 401 — токен истёк или его нет → разлогиниваем
   if (response.status === 401) {
     setToken(null);
     onUnauthorized?.();
     throw new ApiError(401, 'UNAUTHORIZED', 'Сессия истекла, войдите заново');
   }
 
-  // Пытаемся прочитать тело (у 204 его нет)
   let payload: any = null;
   if (response.status !== 204) {
     try {
@@ -71,10 +62,12 @@ export async function apiRequest<T>(
     }
   }
 
-  // Любая другая ошибка — 403, 400, 500 → бросаем с кодом из бэка
   if (!response.ok) {
-    const code = payload?.error ?? 'HTTP_ERROR';
-    const message = payload?.message ?? `Ошибка ${response.status}`;
+    const code = payload?.error ?? payload?.detail ?? 'HTTP_ERROR';
+    const message =
+      typeof payload?.detail === 'string'
+        ? payload.detail
+        : payload?.message ?? `Ошибка ${response.status}`;
     throw new ApiError(response.status, code, message);
   }
 
