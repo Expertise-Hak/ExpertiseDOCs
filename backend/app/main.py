@@ -1,27 +1,36 @@
 from datetime import datetime, timezone, timedelta, date
 from pathlib import Path
-import hashlib, os, uuid
+from decimal import Decimal
+from time import perf_counter
+import hashlib, json, os, uuid, zipfile
 import jwt
 from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File, Query
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import or_
+from sqlalchemy import or_, func
 from app.database import get_db
 from app.tables import (
     Base, User, Role, UserStatus, Form, 
     FormStatus, Field, Coauthor, StoredFile, 
     FileType, FormReturn, Expert, ExpertStatus, FormAssignment,
     ReturnReason, AssignmentStatus, ReviewOption, ExpertReview, 
-    ExpertReviewOption, ReviewStatus, FinalConclusion, ConclusionStatus)
+    ExpertReviewOption, ReviewStatus, FinalConclusion, ConclusionStatus,
+    FormEvent, AuthorCertificate, CertificateAudit)
 from app.schemes import (
     UserRegister, TokenResponse, RefreshRequest, UserOut, 
     RoleUpdate, UserLogin, UserStatusUpdate, FormDraftCreate, 
     FormDraftUpdate, FormSubmit, FormResponse, FormFileOut, 
-    ReturnRequest, AssignExperts, CoauthorOut, ReviewSave, ConclusionCreate)
+    ReturnRequest, AssignExperts, CoauthorOut, ReviewSave, ConclusionCreate,
+    AuthorCertificateCreate, AuthorCertificateResponse, CertificateSignRequest,
+    CertificateCheckRequest)
 from app.auth import (
     hash_password, verify_password, create_tokens,
     get_current_user, require_role, SECRET_KEY, ALGORITHM)
 from app.dependencies.permissions import get_owned_form, get_expert_assignment
+from app.certificate_service import (
+    MATERIAL_LABELS, normalize_material_type, build_certificate_docx,
+    build_certificate_pdf,
+)
 
 app = FastAPI(title="Auth Service", description="REST API сервис авторизации с JWT (Access/Refresh)", version="1.0.0")
 STORAGE_DIR = Path(os.getenv('STORAGE_DIR', '/app/storage'))
@@ -168,7 +177,71 @@ def update_user_status(user_id: int, data: UserStatusUpdate, db: Session = Depen
     return UserOut(id=user.id, full_name=user.full_name, email=user.email, role=user.role.code if user.role else None)
 
 
-def serialize_form(form: Form) -> dict:
+STATUS_LABELS = {
+    FormStatus.DRAFT: "Черновик",
+    FormStatus.SUBMITTED: "На проверке",
+    FormStatus.VALUES_CHECK: "Проверка данных",
+    FormStatus.ACCEPTED: "Принята",
+    FormStatus.UNDER_REVIEW: "Ожидает внешней экспертизы",
+    FormStatus.AWAITING_APPROVEMENT: "Ожидает согласования",
+    FormStatus.APPROVED: "Согласована",
+    FormStatus.REJECTED: "Возвращена автору",
+    FormStatus.ARCHIVED: "В архиве",
+}
+
+
+def available_form_actions(form: Form) -> list[str]:
+    if form.status in (FormStatus.DRAFT, FormStatus.REJECTED):
+        actions = ["edit", "save_draft", "generate_certificate"]
+        if form.status == FormStatus.REJECTED:
+            actions.append("view_return_reason")
+        return actions
+    if form.status == FormStatus.APPROVED:
+        return ["view", "upload_theses"]
+    return ["view"]
+
+
+def record_form_event(db: Session, form: Form, actor_id: int | None, action: str, from_status: FormStatus | None = None, to_status: FormStatus | None = None, comment: str | None = None,) -> FormEvent:
+    event = FormEvent(
+        form_id=form.id,
+        actor_id=actor_id,
+        action=action,
+        from_status=from_status.value if from_status else None,
+        to_status=to_status.value if to_status else None,
+        comment=comment,
+    )
+    db.add(event)
+    return event
+
+
+def form_status_message(db: Session, form: Form) -> str:
+    if form.status == FormStatus.DRAFT:
+        return "Черновик сохранен. Заполните обязательные поля и отправьте заявку."
+    if form.status == FormStatus.SUBMITTED:
+        return "Заявка отправлена и ожидает проверки комплекта материалов."
+    if form.status == FormStatus.VALUES_CHECK:
+        return "Проверяется комплектность и корректность данных заявки."
+    if form.status == FormStatus.ACCEPTED:
+        return "Заявка принята в работу."
+    if form.status == FormStatus.UNDER_REVIEW:
+        return "Заявка передана на внешнюю экспертизу; ожидаются заключения экспертов."
+    if form.status == FormStatus.AWAITING_APPROVEMENT:
+        return "Заявка ожидает согласования."
+    if form.status == FormStatus.APPROVED:
+        return "Заявка согласована."
+    if form.status == FormStatus.REJECTED:
+        latest_return = db.query(FormReturn).filter(
+            FormReturn.form_id == form.id
+        ).order_by(FormReturn.created_at.desc(), FormReturn.id.desc()).first()
+        if latest_return:
+            return f"Заявка возвращена автору. Причина: {latest_return.reason}"
+        return "Заявка возвращена автору. Ознакомьтесь с замечаниями."
+    if form.status == FormStatus.ARCHIVED:
+        return "Заявка находится в архиве."
+    return form.status.value
+
+
+def serialize_form(db: Session, form: Form, include_history: bool = True) -> dict:
     coauthor_ids = form.coauthors_id or []
     file_ids = form.files_id or []
     coauthors_by_id = {}
@@ -185,36 +258,75 @@ def serialize_form(form: Form) -> dict:
         }
     coauthors = [coauthors_by_id[item_id] for item_id in coauthor_ids if item_id in coauthors_by_id]
     files = [files_by_id[item_id] for item_id in file_ids if item_id in files_by_id]
+    actions = available_form_actions(form)
+    if form.status in (FormStatus.DRAFT, FormStatus.REJECTED):
+        latest_certificate = db.query(AuthorCertificate).filter(AuthorCertificate.form_id == form.id).order_by(AuthorCertificate.version.desc()).first()
+        if latest_certificate and (
+            latest_certificate.title.strip() == (form.title or "").strip()
+            and latest_certificate.material_type == normalize_material_type(form.type)
+            and form.print_sheets is not None
+            and Decimal(latest_certificate.print_sheets) == Decimal(form.print_sheets)
+        ):
+            if latest_certificate.signed_at is None:
+                actions.append("sign_certificate")
+            elif latest_certificate.scan_file_id is None:
+                actions.append("upload_certificate_scan")
+            else:
+                actions.append("submit")
+    history = []
+    if include_history:
+        history = [
+            {
+                "id": item.id,
+                "action": item.action,
+                "from_status": item.from_status,
+                "to_status": item.to_status,
+                "comment": item.comment,
+                "actor_id": item.actor_id,
+                "created_at": item.created_at,
+            }
+            for item in db.query(FormEvent).filter(FormEvent.form_id == form.id).order_by(FormEvent.created_at.asc(), FormEvent.id.asc()).all()
+        ]
     return {
         "id": form.id,
         "author_id": form.author_id,
+        "author_name": form.author.full_name if form.author else "",
         "status": form.status.value,
+        "status_label": STATUS_LABELS.get(form.status, form.status.value),
+        "status_message": form_status_message(db, form),
         "type": form.type,
+        "title": form.title,
+        "author_organization": form.author_organization,
+        "editor": form.editor,
         "language": form.language,
         "direction": form.direction,
         "publication_place": form.publication_place,
         "publication_date": form.publication_date,
+        "first_disclosure_date": form.first_disclosure_date,
+        "print_sheets": form.print_sheets,
         "field_id": form.field_id,
         "field_name": form.field.name if form.field else None,
-        "coauthors": [
-            CoauthorOut(id=item.id, full_name=item.full_name, organization=item.organization, work_position=item.work_position).model_dump()
-            for item in coauthors
-        ],
-        "files": [
-            FormFileOut(id=item.id, name=item.name, type=item.type.value, size=item.size, checksum=item.checksum).model_dump()
-            for item in files
-        ],
+        "coauthors": [CoauthorOut(id=item.id, full_name=item.full_name, organization=item.organization, work_position=item.work_position).model_dump() for item in coauthors],
+        "files": [FormFileOut(id=item.id, name=item.name, type=item.type.value, size=item.size, checksum=item.checksum).model_dump() for item in files],
         "created_at": form.created_at,
         "updated_at": form.updated_at,
         "submitted_at": form.submitted_at,
         "is_critical": form.is_critical,
+        "available_actions": actions,
+        "history": history,
     }
 
+
 def load_form_query(db):
-    return db.query(Form).options(joinedload(Form.field))
+    return db.query(Form).options(joinedload(Form.field), joinedload(Form.author))
+
 
 def apply_form_data(db: Session, form: Form, data: FormDraftCreate, partial: bool = False) -> None:
-    scalar_fields = ("type", "language", "direction", "publication_place", "publication_date")
+    scalar_fields = (
+        "type", "title", "author_organization", "editor",
+        "language", "direction", "publication_place", "publication_date",
+        "first_disclosure_date", "print_sheets",
+    )
     for key in scalar_fields:
         if not partial or key in data.model_fields_set:
             setattr(form, key, getattr(data, key))
@@ -247,30 +359,168 @@ def apply_form_data(db: Session, form: Form, data: FormDraftCreate, partial: boo
         found = (db.query(StoredFile).filter(StoredFile.id.in_(file_ids), StoredFile.uploaded_by == form.author_id).all() if file_ids else [])
         if len(found) != len(file_ids):
             raise HTTPException(422, "Файлы не найдены или принадлежат другому пользователю",)
+        if form.status != FormStatus.APPROVED and any(item.type == FileType.THESES for item in found):
+            raise HTTPException(422, "Тезисы можно приложить только после согласования заявки")
         form.files_id = file_ids
+
+
+def working_days_between(start_date: date, end_date: date) -> int:
+    days = 0
+    cursor = start_date
+    while cursor < end_date:
+        cursor += timedelta(days=1)
+        if cursor.weekday() < 5:
+            days += 1
+    return days
+
+
+def is_russian_language(language: str | None) -> bool:
+    return (language or "ru").strip().casefold() in {"ru", "русский", "russian"}
+
+
+def validate_file_content(filename: str, file_type: FileType, content: bytes) -> None:
+    suffix = Path(filename).suffix.casefold()
+    allowed = {
+        FileType.MATERIAL: {".doc", ".docx"},
+        FileType.RESEARCH: {".doc", ".docx", ".pdf", ".png", ".jpg", ".jpeg"},
+        FileType.THESES: {".doc", ".docx", ".pdf"},
+        FileType.ABSTRACT: {".pdf", ".png", ".jpg", ".jpeg"},
+        FileType.CERTIFICATE: {".docx", ".pdf"},
+        FileType.CERTIFICATE_SCAN: {".pdf", ".png", ".jpg", ".jpeg"},
+    }
+    if suffix not in allowed[file_type]:
+        raise HTTPException(415, "Недопустимый формат файла для выбранного типа")
+
+    valid = False
+    if suffix == ".docx":
+        try:
+            from io import BytesIO
+            with zipfile.ZipFile(BytesIO(content)) as archive:
+                names = set(archive.namelist())
+                valid = "[Content_Types].xml" in names and "word/document.xml" in names
+        except (zipfile.BadZipFile, OSError):
+            valid = False
+    elif suffix == ".doc":
+        valid = content.startswith(bytes.fromhex("D0CF11E0A1B11AE1"))
+    elif suffix == ".pdf":
+        valid = content.startswith(b"%PDF-")
+    elif suffix in {".jpg", ".jpeg"}:
+        valid = content.startswith(b"\xff\xd8\xff")
+    elif suffix == ".png":
+        valid = content.startswith(b"\x89PNG\r\n\x1a\n")
+    if not valid:
+        raise HTTPException(422, "Содержимое файла не соответствует его формату")
+
+
+def save_stored_file(
+    db: Session,
+    filename: str,
+    file_type: FileType,
+    content: bytes,
+    uploaded_by: int,
+) -> tuple[StoredFile, Path]:
+    suffix = Path(filename).suffix[:20]
+    stored_name = f"{uuid.uuid4().hex}{suffix}"
+    path = STORAGE_DIR / stored_name
+    path.write_bytes(content)
+    record = StoredFile(
+        name=Path(filename).name,
+        type=file_type,
+        size=len(content),
+        checksum=hashlib.sha256(content).hexdigest(),
+        storage_path=str(path),
+        uploaded_by=uploaded_by,
+    )
+    db.add(record)
+    db.flush()
+    return record, path
+
+
+def serialize_certificate(db: Session, certificate: AuthorCertificate) -> dict:
+    audit = db.query(CertificateAudit).filter(CertificateAudit.certificate_id == certificate.id).order_by(CertificateAudit.created_at.asc(), CertificateAudit.id.asc()).all()
+    return {
+        "id": certificate.id,
+        "form_id": certificate.form_id,
+        "version": certificate.version,
+        "material_type": certificate.material_type,
+        "title": certificate.title,
+        "russian_title": certificate.russian_title,
+        "print_sheets": certificate.print_sheets,
+        "pdf_file_id": certificate.pdf_file_id,
+        "docx_file_id": certificate.docx_file_id,
+        "all_authors_are_students": certificate.all_authors_are_students,
+        "supervisor_full_name": certificate.supervisor_full_name,
+        "signed_by": certificate.signed_by,
+        "signed_by_name": certificate.signed_by_name,
+        "signed_at": certificate.signed_at,
+        "scan_file_id": certificate.scan_file_id,
+        "scan_uploaded_at": certificate.scan_uploaded_at,
+        "generation_ms": certificate.generation_ms,
+        "audit": [
+            {
+                "id": item.id,
+                "event": item.event,
+                "actor_id": item.actor_id,
+                "details": item.details,
+                "created_at": item.created_at,
+            }
+            for item in audit
+        ],
+    }
+
 
 @app.get("/fields", tags=["Forms"], summary="Список активных направлений")
 def list_fields(db: Session = Depends(get_db), user: User = Depends(require_role("author"))):
     return [{"id": item.id, "name": item.name, "code": item.code}
         for item in db.query(Field).filter(Field.is_active.is_(True)).order_by(Field.name).all()]
 
+
 @app.post('/forms', response_model=FormResponse, status_code=201, tags=['Author'], summary='Создать черновик заявки')
 def create_form(data: FormDraftCreate, db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
     form = Form(author_id=user.id, status=FormStatus.DRAFT)
-    db.add(form)
-    db.flush()
-    apply_form_data(db, form, data)
-    db.commit()
+    try:
+        db.add(form)
+        db.flush()
+        apply_form_data(db, form, data)
+        now = datetime.now(timezone.utc)
+        form.created_at = now
+        form.updated_at = now
+        record_form_event(db, form, user.id, "draft_created", None, FormStatus.DRAFT)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     form = load_form_query(db).filter(Form.id == form.id).first()
     return serialize_form(db, form)
 
+
 @app.get('/forms', response_model=list[FormResponse], tags=['Author'], summary='Мои заявки')
-def my_forms(status_filter: FormStatus | None = Query(default=None, alias='status'), db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
+def my_forms(
+    status_filter: FormStatus | None = Query(default=None, alias='status'),
+    search: str | None = Query(default=None, min_length=1, max_length=255),
+    material_type: str | None = Query(default=None, alias='type', max_length=100),
+    date_from: date | None = None,
+    date_to: date | None = None,
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=100),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_role('author')),
+):
     query = load_form_query(db).filter(Form.author_id == user.id)
     if status_filter is not None:
         query = query.filter(Form.status == status_filter)
-    forms = query.order_by(Form.created_at.desc()).all()
-    return [serialize_form(db, item) for item in forms]
+    if material_type:
+        query = query.filter(Form.type.ilike(f"%{material_type.strip()}%"))
+    if date_from:
+        query = query.filter(func.date(Form.created_at) >= date_from)
+    if date_to:
+        query = query.filter(func.date(Form.created_at) <= date_to)
+    if search:
+        pattern = f"%{search.strip()}%"
+        query = query.filter(or_(Form.title.ilike(pattern), Form.publication_place.ilike(pattern), Form.editor.ilike(pattern), Form.direction.ilike(pattern),))
+    forms = query.order_by(Form.created_at.desc(), Form.id.desc()).offset(skip).limit(limit).all()
+    return [serialize_form(db, item, include_history=False) for item in forms]
+
 
 @app.get('/forms/{form_id}', response_model=FormResponse, tags=['Author'], summary='Получить свою заявку')
 def get_my_form(form_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
@@ -279,17 +529,43 @@ def get_my_form(form_id: int, db: Session = Depends(get_db), user: User = Depend
         raise HTTPException(404, "Заявка не найдена")
     return serialize_form(db, form)
 
+
+@app.get('/forms/{form_id}/history', tags=['Author'], summary='История заявки и комментарии')
+def my_form_history(form_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
+    get_owned_form(db, form_id, user.id)
+    rows = db.query(FormEvent).filter(FormEvent.form_id == form_id).order_by(FormEvent.created_at.asc(), FormEvent.id.asc()).all()
+    return [
+        {
+            "id": item.id,
+            "action": item.action,
+            "from_status": item.from_status,
+            "to_status": item.to_status,
+            "comment": item.comment,
+            "actor_id": item.actor_id,
+            "created_at": item.created_at,
+        }
+        for item in rows
+    ]
+
+
 @app.patch('/forms/{form_id}', response_model=FormResponse, tags=['Author'], summary='Изменить черновик или возвращенную заявку')
 def update_form(form_id: int, data: FormDraftUpdate, db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
     form = get_owned_form(db, form_id, user.id)
     if form.status not in (FormStatus.DRAFT, FormStatus.REJECTED):
         raise HTTPException(409, "Редактировать можно только черновик или возвращенную заявку")
-    apply_form_data(db, form, data, partial=True)
-    form.status = FormStatus.DRAFT
-    form.updated_at = datetime.now(timezone.utc)
-    db.commit()
+    old_status = form.status
+    try:
+        apply_form_data(db, form, data, partial=True)
+        form.status = FormStatus.DRAFT
+        form.updated_at = datetime.now(timezone.utc)
+        record_form_event(db, form, user.id, "draft_saved", old_status, FormStatus.DRAFT)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     form = load_form_query(db).filter(Form.id == form_id).first()
     return serialize_form(db, form)
+
 
 @app.post('/forms/{form_id}/submit', response_model=FormResponse, tags=['Author'], summary='Отправить заявку секретарю')
 def submit_form(form_id: int, data: FormSubmit, db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
@@ -298,47 +574,69 @@ def submit_form(form_id: int, data: FormSubmit, db: Session = Depends(get_db), u
         raise HTTPException(404, "Заявка не найдена")
     if form.status not in (FormStatus.DRAFT, FormStatus.REJECTED):
         raise HTTPException(409, "Заявка уже отправлена или находится в работе")
+
     missing = []
-    if not form.type:
-        missing.append("вид материала")
+    if not normalize_material_type(form.type):
+        missing.append("вид материала (статья, тезисы или презентационный материал)")
+    if not form.title or not form.title.strip():
+        missing.append("название материала")
     if not form.publication_place:
-        missing.append("место публикации")
+        missing.append("место публикации/раскрытия")
     if not form.publication_date:
         missing.append("дата публикации")
     if not form.field_id:
         missing.append("направление")
-    
-    file_ids = form.files_id or []
-    attached_files = (db.query(StoredFile).filter(StoredFile.id.in_(file_ids)).all() if file_ids else [])
+    if not form.print_sheets or Decimal(form.print_sheets) <= 0:
+        missing.append("количество печатных листов")
+
+    file_ids = list(dict.fromkeys(form.files_id or []))
+    attached_files = (db.query(StoredFile).filter(StoredFile.id.in_(file_ids), StoredFile.uploaded_by == user.id).all() if file_ids else [])
     attached_by_id = {item.id: item for item in attached_files}
-    if len(attached_by_id) != len(set(file_ids)):
+    if len(attached_by_id) != len(file_ids):
         missing.append("доступные файлы")
-    if not file_ids:
-        missing.append("файл материала")
-    is_russian = form.language.lower() in ("ru", "русский", "russian")
-    if not is_russian and not any(attached_by_id[file_id].type in (FileType.RESEARCH, FileType.THESES) for file_id in file_ids if file_id in attached_by_id):
-        missing.append("реферат или тезисы на русском языке")
+    if not any(item.type == FileType.MATERIAL for item in attached_files):
+        missing.append("материал в формате Word (.doc или .docx)")
+    if not is_russian_language(form.language) and not any(item.type == FileType.ABSTRACT for item in attached_files):
+        missing.append("реферат на русском языке")
+    latest_certificate = db.query(AuthorCertificate).filter(AuthorCertificate.form_id == form.id).order_by(AuthorCertificate.version.desc()).first()
+    signed_certificate_exists = bool(
+        latest_certificate
+        and latest_certificate.signed_at is not None
+        and latest_certificate.scan_file_id is not None
+        and latest_certificate.title.strip() == (form.title or "").strip()
+        and latest_certificate.material_type == normalize_material_type(form.type)
+        and form.print_sheets is not None
+        and Decimal(latest_certificate.print_sheets) == Decimal(form.print_sheets)
+    )
+    if not signed_certificate_exists:
+        missing.append("актуальная подписанная авторская справка и ее скан")
+    if any(item.type == FileType.THESES for item in attached_files):
+        raise HTTPException(422, "Тезисы можно приложить только после согласования заявки")
     if missing:
         raise HTTPException(422, {"message": "Заявка заполнена не полностью", "missing": missing})
     if not data.confirm_completeness:
         raise HTTPException(422, "Подтвердите комплектность заявки")
-    working_days = 0
-    cursor = date.today()
-    while cursor < form.publication_date and working_days < 15:
-        cursor += timedelta(days=1)
-        if cursor.weekday() < 5:
-            working_days += 1
-    if working_days < 15:
-        raise HTTPException(422, "До даты публикации должно оставаться не менее 15 рабочих дней")
+
+    deadline = form.first_disclosure_date or form.publication_date
+    if deadline is None or working_days_between(date.today(), deadline) < 15:
+        raise HTTPException(422, "До даты первого раскрытия/публикации должно оставаться не менее 15 рабочих дней")
+
+    old_status = form.status
     now = datetime.now(timezone.utc)
     form.status = FormStatus.SUBMITTED
     form.submitted_at = now
     form.updated_at = now
-    db.commit()
+    record_form_event(db, form, user.id, "submitted", old_status, FormStatus.SUBMITTED)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     form = load_form_query(db).filter(Form.id == form_id).first()
     return serialize_form(db, form)
 
-@app.post('/files', status_code=201, tags=['Author'], summary='Загрузить файл заявки')
+
+@app.post('/files', status_code=201, tags=['Author'], summary='Загрузить и проверить файл заявки')
 async def upload_file(file: UploadFile = File(...), file_type: FileType = Query(..., alias='type'), db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
     if not file.filename:
         raise HTTPException(400, "Не указано имя файла")
@@ -347,22 +645,39 @@ async def upload_file(file: UploadFile = File(...), file_type: FileType = Query(
         raise HTTPException(413, "Размер файла превышает 30 МБ")
     if not content:
         raise HTTPException(422, "Пустой файл")
-    suffix = Path(file.filename).suffix[:20]
-    stored_name = f"{uuid.uuid4().hex}{suffix}"
-    path = STORAGE_DIR / stored_name
-    path.write_bytes(content)
-    record = StoredFile(name=Path(file.filename).name, type=file_type, size=len(content), checksum=hashlib.sha256(content).hexdigest(), storage_path=str(path), uploaded_by=user.id,)
-    db.add(record)
+    validate_file_content(file.filename, file_type, content)
+    path = None
     try:
+        record, path = save_stored_file(db, file.filename, file_type, content, user.id)
         db.commit()
         db.refresh(record)
     except Exception:
         db.rollback()
-        path.unlink(missing_ok=True)
+        if path:
+            path.unlink(missing_ok=True)
         raise
     return {'id': record.id, 'name': record.name, 'type': record.type.value, 'size': record.size, 'checksum': record.checksum}
 
-@app.get('/files/{file_id}', tags=['Files'], summary='Скачать файл (только владелец или назначенный эксперт/секретарь)')
+
+@app.post('/forms/{form_id}/files/{file_id}', response_model=FormResponse, tags=['Author'], summary='Приложить тезисы после согласования')
+def attach_approved_theses(form_id: int, file_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
+    form = get_owned_form(db, form_id, user.id)
+    if form.status != FormStatus.APPROVED:
+        raise HTTPException(409, "Тезисы можно приложить только после согласования заявки")
+    stored_file = db.query(StoredFile).filter(StoredFile.id == file_id, StoredFile.uploaded_by == user.id, StoredFile.type == FileType.THESES,).first()
+    if stored_file is None:
+        raise HTTPException(404, "Файл тезисов не найден")
+    file_ids = list(form.files_id or [])
+    if file_id not in file_ids:
+        file_ids.append(file_id)
+        form.files_id = file_ids
+        form.updated_at = datetime.now(timezone.utc)
+        record_form_event(db, form, user.id, "theses_attached", form.status, form.status)
+        db.commit()
+    return serialize_form(db, load_form_query(db).filter(Form.id == form_id).first())
+
+
+@app.get('/files/{file_id}', tags=['Files'], summary='Скачать файл заявки или авторскую справку')
 def download_file(file_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     stored_file = db.query(StoredFile).filter(StoredFile.id == file_id).first()
     if stored_file is None:
@@ -371,14 +686,197 @@ def download_file(file_id: int, db: Session = Depends(get_db), user: User = Depe
     if not allowed and user.role.code == "expert":
         expert_id = (db.query(Expert.id).filter(Expert.user_id == user.id).scalar_subquery())
         allowed = (db.query(FormAssignment.id).join(Form, Form.id == FormAssignment.form_id).filter(FormAssignment.expert_id == expert_id, FormAssignment.status == AssignmentStatus.ACTIVE, Form.files_id.contains([file_id])).first() is not None)
+        if not allowed:
+            allowed = db.query(AuthorCertificate.id).join(FormAssignment, FormAssignment.form_id == AuthorCertificate.form_id).filter(
+                or_(AuthorCertificate.pdf_file_id == file_id, AuthorCertificate.docx_file_id == file_id, AuthorCertificate.scan_file_id == file_id,),
+                FormAssignment.expert_id == expert_id, FormAssignment.status == AssignmentStatus.ACTIVE,).first() is not None
     if not allowed:
         raise HTTPException(403, "Нет доступа к файлу")
+    if not Path(stored_file.storage_path).is_file():
+        raise HTTPException(404, "Файл отсутствует в хранилище")
     return FileResponse(stored_file.storage_path, filename=stored_file.name)
+
 
 @app.get('/forms/{form_id}/returns', tags=['Author'], summary='Причины возврата заявок')
 def my_form_returns(form_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
     form = get_owned_form(db, form_id, user.id)
-    return [{'reason': x.reason, 'created_at': x.created_at} for x in db.query(FormReturn).filter(FormReturn.form_id == form.id).order_by(FormReturn.created_at.desc()).all()]
+    return [{"reason": item.reason, "reason_id": item.reason_id, "created_at": item.created_at}
+        for item in db.query(FormReturn).filter(FormReturn.form_id == form.id).order_by(FormReturn.created_at.desc()).all()]
+
+
+@app.post('/forms/{form_id}/certificate', response_model=AuthorCertificateResponse, status_code=201, tags=['Author'], summary='Сформировать авторскую справку PDF и DOCX')
+def create_author_certificate(form_id: int, data: AuthorCertificateCreate, db: Session = Depends(get_db), user: User = Depends(require_role('author')),):
+    form = get_owned_form(db, form_id, user.id)
+    if form.status not in (FormStatus.DRAFT, FormStatus.REJECTED):
+        raise HTTPException(409, "Сформировать справку можно до отправки заявки или после возврата")
+    requested_type = normalize_material_type(data.material_type)
+    form_type = normalize_material_type(form.type)
+    if not requested_type or requested_type != form_type:
+        raise HTTPException(422, "Вид материала в справке должен совпадать с заявкой")
+    if not form.title or data.title.strip() != form.title.strip():
+        raise HTTPException(422, "Название в справке должно полностью совпадать с названием материала")
+    if form.print_sheets is None or Decimal(data.print_sheets) != Decimal(form.print_sheets):
+        raise HTTPException(422, "Количество печатных листов должно совпадать с заявкой")
+    if not is_russian_language(form.language) and not data.russian_title:
+        raise HTTPException(422, "Для иностранного материала укажите название на русском языке")
+    if data.all_authors_are_students and not (data.supervisor_full_name or "").strip():
+        raise HTTPException(422, "Для обучающихся необходимо указать научного руководителя")
+
+    coauthor_ids = form.coauthors_id or []
+    coauthors = db.query(Coauthor).filter(Coauthor.id.in_(coauthor_ids)).all() if coauthor_ids else []
+    started_at = perf_counter()
+    try:
+        pdf_content = build_certificate_pdf(form, user, coauthors, data)
+        docx_content = build_certificate_docx(form, user, coauthors, data)
+        generation_ms = int((perf_counter() - started_at) * 1000)
+        version = db.query(AuthorCertificate).filter(AuthorCertificate.form_id == form.id).count() + 1
+        created_paths = []
+        pdf_file, pdf_path = save_stored_file(db, f"author_certificate_{form.id}_v{version}.pdf", FileType.CERTIFICATE, pdf_content, user.id)
+        created_paths.append(pdf_path)
+        docx_file, docx_path = save_stored_file(db, f"author_certificate_{form.id}_v{version}.docx", FileType.CERTIFICATE, docx_content, user.id)
+        created_paths.append(docx_path)
+        certificate = AuthorCertificate(
+            form_id=form.id,
+            version=version,
+            material_type=requested_type,
+            title=form.title,
+            russian_title=data.russian_title,
+            print_sheets=form.print_sheets,
+            pdf_file_id=pdf_file.id,
+            docx_file_id=docx_file.id,
+            all_authors_are_students=data.all_authors_are_students,
+            supervisor_full_name=(data.supervisor_full_name or None),
+            generation_ms=generation_ms,
+        )
+        db.add(certificate)
+        db.flush()
+        db.add(CertificateAudit(
+            certificate_id=certificate.id,
+            actor_id=user.id,
+            event="generated",
+            details=json.dumps({"version": version, "generation_ms": generation_ms}, ensure_ascii=False),
+        ))
+        record_form_event(db, form, user.id, "certificate_generated", form.status, form.status, f"Сформирована авторская справка, версия {version}")
+        db.commit()
+    except Exception:
+        db.rollback()
+        for created_path in locals().get("created_paths", []):
+            created_path.unlink(missing_ok=True)
+        raise
+    certificate = db.query(AuthorCertificate).filter(AuthorCertificate.id == certificate.id).first()
+    return serialize_certificate(db, certificate)
+
+
+@app.get('/forms/{form_id}/certificate', response_model=list[AuthorCertificateResponse], tags=['Author'], summary='Список версий авторской справки')
+def list_author_certificates(form_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
+    get_owned_form(db, form_id, user.id)
+    rows = db.query(AuthorCertificate).filter(AuthorCertificate.form_id == form_id).order_by(AuthorCertificate.version.desc()).all()
+    return [serialize_certificate(db, item) for item in rows]
+
+
+@app.post('/forms/{form_id}/certificate/{certificate_id}/sign', response_model=AuthorCertificateResponse, tags=['Author'], summary='Зафиксировать подписание авторской справки')
+def sign_author_certificate(form_id: int, certificate_id: int, data: CertificateSignRequest, db: Session = Depends(get_db), user: User = Depends(require_role('author')),):
+    get_owned_form(db, form_id, user.id)
+    certificate = db.query(AuthorCertificate).filter(AuthorCertificate.id == certificate_id, AuthorCertificate.form_id == form_id,).first()
+    if certificate is None:
+        raise HTTPException(404, "Авторская справка не найдена")
+    if certificate.signed_at is not None:
+        raise HTTPException(409, "Подписание уже зафиксировано")
+    supervisor = (data.supervisor_full_name or certificate.supervisor_full_name or "").strip()
+    if certificate.all_authors_are_students and not supervisor:
+        raise HTTPException(422, "Необходимо указать научного руководителя")
+    now = datetime.now(timezone.utc)
+    certificate.signed_by = user.id
+    certificate.signed_by_name = user.full_name
+    certificate.signed_at = now
+    if supervisor:
+        certificate.supervisor_full_name = supervisor
+    details = {"signed_by": user.full_name}
+    if certificate.all_authors_are_students:
+        details["supervisor"] = supervisor
+    db.add(CertificateAudit(
+        certificate_id=certificate.id,
+        actor_id=user.id,
+        event="signed",
+        details=json.dumps(details, ensure_ascii=False),
+        created_at=now,
+    ))
+    form = get_owned_form(db, form_id, user.id)
+    record_form_event(db, form, user.id, "certificate_signed", form.status, form.status, f"Подписана авторская справка, версия {certificate.version}")
+    db.commit()
+    db.refresh(certificate)
+    return serialize_certificate(db, certificate)
+
+
+@app.post('/forms/{form_id}/certificate/{certificate_id}/scan', response_model=AuthorCertificateResponse, tags=['Author'], summary='Загрузить скан подписанной авторской справки')
+async def upload_author_certificate_scan(form_id: int, certificate_id: int, file: UploadFile = File(...), db: Session = Depends(get_db), user: User = Depends(require_role('author')),):
+    form = get_owned_form(db, form_id, user.id)
+    certificate = db.query(AuthorCertificate).filter(AuthorCertificate.id == certificate_id, AuthorCertificate.form_id == form_id,).first()
+    if certificate is None:
+        raise HTTPException(404, "Авторская справка не найдена")
+    if certificate.signed_at is None:
+        raise HTTPException(409, "Сначала зафиксируйте подписание справки")
+    if certificate.scan_file_id is not None:
+        raise HTTPException(409, "Скан для этой версии справки уже загружен")
+    if not file.filename:
+        raise HTTPException(400, "Не указано имя файла")
+    content = await file.read(MAX_FILE_SIZE + 1)
+    if len(content) > MAX_FILE_SIZE:
+        raise HTTPException(413, "Размер файла превышает 30 МБ")
+    if not content:
+        raise HTTPException(422, "Пустой файл")
+    validate_file_content(file.filename, FileType.CERTIFICATE_SCAN, content)
+    path = None
+    now = datetime.now(timezone.utc)
+    try:
+        stored_file, path = save_stored_file(db, file.filename, FileType.CERTIFICATE_SCAN, content, user.id)
+        certificate.scan_file_id = stored_file.id
+        certificate.scan_uploaded_at = now
+        db.add(CertificateAudit(
+            certificate_id=certificate.id,
+            actor_id=user.id,
+            event="scan_uploaded",
+            details=json.dumps({"file_id": stored_file.id, "file_name": stored_file.name}, ensure_ascii=False),
+            created_at=now,
+        ))
+        record_form_event(db, form, user.id, "certificate_scan_uploaded", form.status, form.status, f"Загружен скан авторской справки, версия {certificate.version}")
+        db.commit()
+    except Exception:
+        db.rollback()
+        if path:
+            path.unlink(missing_ok=True)
+        raise
+    db.refresh(certificate)
+    return serialize_certificate(db, certificate)
+
+
+@app.post('/secretary/forms/{form_id}/certificate/{certificate_id}/check', response_model=AuthorCertificateResponse, tags=['Secretary'], summary='Зафиксировать ручную сверку оригинала, названия и подписей')
+def check_author_certificate(form_id: int, certificate_id: int, data: CertificateCheckRequest, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary')),):
+    certificate = db.query(AuthorCertificate).filter(AuthorCertificate.id == certificate_id, AuthorCertificate.form_id == form_id,).first()
+    if certificate is None:
+        raise HTTPException(404, "Авторская справка не найдена")
+    if certificate.scan_file_id is None:
+        raise HTTPException(409, "Сначала загрузите скан подписанной справки")
+    details = {
+        "original_matches": data.original_matches,
+        "title_matches": data.title_matches,
+        "signatures_present": data.signatures_present,
+        "comment": data.comment,
+        "check_type": "manual",
+    }
+    db.add(CertificateAudit(
+        certificate_id=certificate.id,
+        actor_id=user.id,
+        event="manual_check",
+        details=json.dumps(details, ensure_ascii=False),
+    ))
+    form = db.query(Form).filter(Form.id == form_id).first()
+    if form:
+        record_form_event(db, form, user.id, "certificate_checked", form.status, form.status, data.comment or "Выполнена ручная сверка оригинала, названия и подписей",)
+    db.commit()
+    db.refresh(certificate)
+    return serialize_certificate(db, certificate)
+
 
 @app.get('/secretary/forms', response_model=list[FormResponse], tags=['Secretary'], summary='Реестр заявок секретаря')
 def secretary_forms(status_filter: FormStatus | None = Query(default=None, alias='status'), critical_only: bool = False, search: str | None = None, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
@@ -388,12 +886,8 @@ def secretary_forms(status_filter: FormStatus | None = Query(default=None, alias
     today = date.today()
     candidates = query.filter(Form.status.notin_([FormStatus.DRAFT, FormStatus.REJECTED])).all()
     for item in candidates:
-        days_left = 0
-        cursor = today
-        while cursor < item.publication_date and days_left <= 15:
-            cursor += timedelta(days=1)
-            if cursor.weekday() < 5:
-                days_left += 1
+        target_date = item.first_disclosure_date or item.publication_date
+        days_left = working_days_between(today, target_date) if target_date else 0
         critical = days_left <= 15
         if item.is_critical != critical:
             item.is_critical = critical
@@ -403,28 +897,34 @@ def secretary_forms(status_filter: FormStatus | None = Query(default=None, alias
     if critical_only:
         query = query.filter(Form.is_critical.is_(True))
     if search:
-        query = query.join(User, Form.author_id == User.id).filter(or_(User.full_name.ilike(f"%{search}%"), Form.publication_place.ilike(f"%{search}%")))
+        pattern = f"%{search.strip()}%"
+        query = query.join(User, Form.author_id == User.id).filter(or_(User.full_name.ilike(pattern), Form.title.ilike(pattern), Form.publication_place.ilike(pattern),))
     forms = query.order_by(Form.is_critical.desc(), Form.created_at.asc()).all()
-    return [serialize_form(db, item) for item in forms]
+    return [serialize_form(db, item, include_history=False) for item in forms]
+
 
 @app.get('/secretary/forms/{form_id}', response_model=FormResponse, tags=['Secretary'], summary='Карточка заявки секретаря')
 def secretary_form_detail(form_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
     form = load_form_query(db).filter(Form.id == form_id).first()
     if not form: 
         raise HTTPException(404, 'Заявка не найдена')
-    return serialize_form(form)
+    return serialize_form(db, form)
+
 
 @app.post('/secretary/forms/{form_id}/accept', response_model=FormResponse, tags=['Secretary'], summary='Принять заявку в работу')
 def accept_form(form_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
     form = load_form_query(db).filter(Form.id == form_id).first()
     if form is None: 
         raise HTTPException(404, 'Заявка не найдена')
-    if form.status != FormStatus.SUBMITTED: 
-        raise HTTPException(409, 'Можно принять только отправленную заявку')
+    if form.status != FormStatus.SUBMITTED:
+        raise HTTPException(409, 'Можно принять только заявку на проверке')
+    old_status = form.status
     form.status = FormStatus.ACCEPTED; 
     form.updated_at = datetime.now(timezone.utc); 
+    record_form_event(db, form, user.id, "accepted", old_status, FormStatus.ACCEPTED)
     db.commit()
-    return serialize_form(load_form_query(db).filter(Form.id == form_id).first())
+    return serialize_form(db, load_form_query(db).filter(Form.id == form_id).first())
+
 
 @app.post('/secretary/forms/{form_id}/return', response_model=FormResponse, tags=['Secretary'], summary='Вернуть заявку автору с причиной')
 def return_form(form_id: int, data: ReturnRequest, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
@@ -437,12 +937,20 @@ def return_form(form_id: int, data: ReturnRequest, db: Session = Depends(get_db)
         selected_reason = (db.query(ReturnReason).filter(ReturnReason.id == data.reason_id, ReturnReason.is_active.is_(True)).first())
         if selected_reason is None:
             raise HTTPException(422, "Указанная причина возврата не найдена или неактивна")
-    db.add(FormReturn(form_id=form.id, secretary_id=user.id, reason_id=data.reason_id, comment=data.reason))
+    old_status = form.status
+    db.add(FormReturn(
+        form_id=form.id,
+        secretary_id=user.id,
+        reason_id=data.reason_id,
+        reason=data.reason,
+    ))
     form.status = FormStatus.REJECTED
     form.updated_at = datetime.now(timezone.utc)
+    record_form_event(db, form, user.id, "returned", old_status, FormStatus.REJECTED, data.reason)
     db.commit()
     form = load_form_query(db).filter(Form.id == form_id).first()
     return serialize_form(db, form)
+
 
 @app.post('/secretary/forms/{form_id}/assign', tags=['Secretary'], summary='Назначить экспертов')
 def assign_experts(form_id: int, data: AssignExperts, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
@@ -459,10 +967,13 @@ def assign_experts(form_id: int, data: AssignExperts, db: Session = Depends(get_
         active_assignment = (db.query(FormAssignment).filter(FormAssignment.form_id == form_id, FormAssignment.expert_id == expert.id, FormAssignment.status == AssignmentStatus.ACTIVE).first())
         if active_assignment is None:
             db.add(FormAssignment(form_id=form_id, expert_id=expert.id, assigned_by=user.id,))
+    old_status = form.status
     form.status = FormStatus.UNDER_REVIEW
     form.updated_at = datetime.now(timezone.utc)
+    record_form_event(db, form, user.id, "experts_assigned", old_status, FormStatus.UNDER_REVIEW)
     db.commit()
     return {"form_id": form_id, "assigned_expert_ids": expert_ids}
+
 
 @app.get('/expert/assignments', tags=['Expert'], summary='Назначенные мне заявки')
 def expert_assignments(db: Session = Depends(get_db), user: User = Depends(require_role('expert'))):
@@ -501,6 +1012,15 @@ def save_review(assignment_id: int, data: ReviewSave, db: Session = Depends(get_
         review.status = ReviewStatus.SUBMITTED
         review.submitted_at = datetime.now(timezone.utc)
         assignment.status = AssignmentStatus.COMPLETED
+        db.flush()
+        pending_assignments = db.query(FormAssignment.id).filter(FormAssignment.form_id == assignment.form_id,FormAssignment.status == AssignmentStatus.ACTIVE,).count()
+        if pending_assignments == 0:
+            form = db.query(Form).filter(Form.id == assignment.form_id).first()
+            if form and form.status == FormStatus.UNDER_REVIEW:
+                old_status = form.status
+                form.status = FormStatus.AWAITING_APPROVEMENT
+                form.updated_at = datetime.now(timezone.utc)
+                record_form_event(db, form, user.id, "external_reviews_completed",old_status, FormStatus.AWAITING_APPROVEMENT,)
     db.commit()
     return {"id": review.id, "assignment_id": assignment.id, "option_ids": option_ids, "reason": review.reason, "status": review.status.value}
 
@@ -514,15 +1034,15 @@ def create_conclusion(form_id: int, data: ConclusionCreate, db: Session = Depend
     if db.query(Form.id).filter(Form.id == form_id).first() is None:
         raise HTTPException(404, "Заявка не найдена")
     version = db.query(FinalConclusion).filter(FinalConclusion.form_id == form_id).count() + 1
-    conclusion = FinalConclusion(form_id=form_id, version=version, prepared_by=user.id, content=data.content, status=ConclusionStatus.DRAFT,)
+    conclusion = FinalConclusion(form_id=form_id, version=version, prepared_by=user.id, content=data.content, status=ConclusionStatus.DRAFT.value,)
     db.add(conclusion)
     db.commit()
     db.refresh(conclusion)
-    return {"id": conclusion.id, "form_id": form_id, "version": version, "content": conclusion.content, "status": conclusion.status.value}
+    return {"id": conclusion.id, "form_id": form_id, "version": version, "content": conclusion.content, "status": conclusion.status}
 
 @app.get('/secretary/forms/{form_id}/returns', tags=['Secretary'], summary='История возвратов заявки')
 def form_returns(form_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
     if db.query(Form.id).filter(Form.id == form_id).first() is None:
         raise HTTPException(404, "Заявка не найдена")
     rows = (db.query(FormReturn).filter(FormReturn.form_id == form_id).order_by(FormReturn.created_at.desc()).all())
-    return [{"id": item.id, "reason": item.comment, "reason_id": item.reason_id, "created_at": item.created_at, "secretary_id": item.secretary_id} for item in rows]
+    return [{"id": item.id, "reason": item.reason, "reason_id": item.reason_id, "created_at": item.created_at, "secretary_id": item.secretary_id} for item in rows]

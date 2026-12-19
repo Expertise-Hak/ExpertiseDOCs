@@ -5,13 +5,15 @@ services:
     image: postgres:15-alpine
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
       POSTGRES_DB: auth_db
     ports:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./migrations/01_init.sql:/docker-entrypoint-initdb.d/01_init.sql
+      - ./migrations/01_init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+      - ./migrations/02_init.sql:/docker-entrypoint-initdb.d/02_init.sql:ro
+      - ./migrations/03_init.sql:/docker-entrypoint-initdb.d/03_author_submission_cabinet.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d auth_db"]
       interval: 5s
@@ -23,10 +25,9 @@ services:
     ports:
       - "8000:8000"
     environment:
-      DATABASE_URL: postgresql://postgres:password@db:5432/auth_db
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-password}@db:5432/auth_db
       SECRET_KEY: ${SECRET_KEY}
       STORAGE_DIR: /app/storage
-      AUTO_CREATE_TABLES: "true"
     volumes:
       - uploads:/app/storage
     depends_on:

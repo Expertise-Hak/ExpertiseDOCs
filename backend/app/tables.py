@@ -3,7 +3,7 @@ import enum
 from sqlalchemy import (
     Column, Integer, BigInteger,
     String, Text, ForeignKey,
-    Date, DateTime, Boolean,
+    Date, DateTime, Boolean, Numeric,
     Enum, CheckConstraint, UniqueConstraint, func
 )
 from sqlalchemy.dialects.postgresql import ARRAY
@@ -29,6 +29,9 @@ class FileType(enum.StrEnum):
     MATERIAL = "material"
     RESEARCH = "research"
     THESES = "theses"
+    ABSTRACT = "abstract"
+    CERTIFICATE = "certificate"
+    CERTIFICATE_SCAN = "certificate_scan"
 
 
 class FormStatus(enum.StrEnum):
@@ -76,9 +79,10 @@ class User(Base):
     role_id = Column(Integer, ForeignKey("roles.id", ondelete="RESTRICT"), nullable=True)
     email = Column(String, unique=True, nullable=False)
     password_hash = Column(String(255), nullable=False)
-    status = Column(Enum(UserStatus, name="user_status"), nullable=False, default=UserStatus.ACTIVE)
+    status = Column(Enum(UserStatus, name="user_status", values_callable=lambda enum_cls: [e.value for e in enum_cls]), nullable=False, default=UserStatus.ACTIVE)
     last_login = Column(DateTime(timezone=True), nullable=True)
     role = relationship("Role", back_populates="users")
+    forms = relationship("Form", back_populates="author")
 
 
 class Field(Base):
@@ -119,7 +123,7 @@ class StoredFile(Base):
     __tablename__ = 'files'
     id = Column(BigInteger, primary_key=True)
     name = Column(String(500), nullable=False)
-    type = Column(Enum(FileType, name='file_type'), nullable=False)
+    type = Column(Enum(FileType, name='file_type', values_callable=lambda enum_cls: [e.value for e in enum_cls]), nullable=False)
     size = Column(BigInteger, nullable=False)
     checksum = Column(String(64), nullable=False)
     storage_path = Column(Text, nullable=False)
@@ -131,6 +135,11 @@ class Form(Base):
     id = Column(BigInteger, primary_key=True)
     author_id = Column(BigInteger, ForeignKey('users.id', ondelete='RESTRICT'), nullable=False)
     type = Column(String(100))
+    title = Column(String(1000))
+    author_organization = Column(String(500))
+    editor = Column(String(255))
+    print_sheets = Column(Numeric(8, 2))
+    first_disclosure_date = Column(Date)
     coauthors_id = Column(ARRAY(BigInteger), nullable=False, default=list)
     language = Column(String(50), nullable=False, default='ru')
     direction = Column(String(255))
@@ -138,7 +147,7 @@ class Form(Base):
     publication_date = Column(Date)
     field_id = Column(BigInteger, ForeignKey('fields.id', ondelete='RESTRICT'))
     files_id = Column(ARRAY(BigInteger), nullable=False, default=list)
-    status = Column(Enum(FormStatus, name='form_status'), nullable=False, default=FormStatus.DRAFT)
+    status = Column(Enum(FormStatus, name='form_status', values_callable=lambda enum_cls: [e.value for e in enum_cls]), nullable=False, default=FormStatus.DRAFT)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     submitted_at = Column(DateTime(timezone=True))
@@ -149,6 +158,8 @@ class Form(Base):
     returns = relationship('FormReturn')
     assignments = relationship('FormAssignment')
     final_conclusions = relationship("FinalConclusion", back_populates="form")
+    events = relationship("FormEvent", back_populates="form", order_by="FormEvent.created_at")
+    certificates = relationship("AuthorCertificate", back_populates="form", order_by="AuthorCertificate.version")
     __table_args__ = (
         CheckConstraint(
             """
@@ -166,6 +177,63 @@ class Form(Base):
             name="form_complete",
         ),
     )
+
+
+class FormEvent(Base):
+    __tablename__ = "form_events"
+
+    id = Column(BigInteger, primary_key=True)
+    form_id = Column(BigInteger, ForeignKey("forms.id", ondelete="CASCADE"), nullable=False)
+    actor_id = Column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    action = Column(String(100), nullable=False)
+    from_status = Column(String(50))
+    to_status = Column(String(50))
+    comment = Column(Text)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    form = relationship("Form", back_populates="events")
+    actor = relationship("User")
+
+
+class AuthorCertificate(Base):
+    __tablename__ = "author_certificates"
+
+    id = Column(BigInteger, primary_key=True)
+    form_id = Column(BigInteger, ForeignKey("forms.id", ondelete="CASCADE"), nullable=False)
+    version = Column(Integer, nullable=False)
+    material_type = Column(String(100), nullable=False)
+    title = Column(String(1000), nullable=False)
+    russian_title = Column(String(1000))
+    print_sheets = Column(Numeric(8, 2), nullable=False)
+    pdf_file_id = Column(BigInteger, ForeignKey("files.id", ondelete="RESTRICT"), nullable=False)
+    docx_file_id = Column(BigInteger, ForeignKey("files.id", ondelete="RESTRICT"), nullable=False)
+    all_authors_are_students = Column(Boolean, nullable=False, default=False)
+    supervisor_full_name = Column(String(255))
+    signed_by = Column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    signed_by_name = Column(String(255))
+    signed_at = Column(DateTime(timezone=True))
+    scan_file_id = Column(BigInteger, ForeignKey("files.id", ondelete="RESTRICT"))
+    scan_uploaded_at = Column(DateTime(timezone=True))
+    generation_ms = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    form = relationship("Form", back_populates="certificates")
+    pdf_file = relationship("StoredFile", foreign_keys=[pdf_file_id])
+    docx_file = relationship("StoredFile", foreign_keys=[docx_file_id])
+    scan_file = relationship("StoredFile", foreign_keys=[scan_file_id])
+    audit = relationship("CertificateAudit", back_populates="certificate", order_by="CertificateAudit.created_at", cascade="all, delete-orphan")
+    __table_args__ = (UniqueConstraint("form_id", "version"),)
+
+
+class CertificateAudit(Base):
+    __tablename__ = "certificate_audit"
+
+    id = Column(BigInteger, primary_key=True)
+    certificate_id = Column(BigInteger, ForeignKey("author_certificates.id", ondelete="CASCADE"), nullable=False)
+    actor_id = Column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    event = Column(String(50), nullable=False)
+    details = Column(Text)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    certificate = relationship("AuthorCertificate", back_populates="audit")
+    actor = relationship("User")
 
 
 class Expert(Base):
@@ -190,6 +258,7 @@ class FormAssignment(Base):
     assigned_by = Column(BigInteger, ForeignKey('users.id'), nullable=False)
     assigned_at = Column(DateTime(timezone=True), server_default=func.now())
     status = Column(Enum(AssignmentStatus, name='assignment_status', values_callable=lambda enum_cls: [e.value for e in enum_cls]), nullable=False, default=AssignmentStatus.ACTIVE)
+    review = relationship("ExpertReview", back_populates="assignment", uselist=False)
 
 
 class ReviewOption(Base):
@@ -212,6 +281,7 @@ class ExpertReview(Base):
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
     submitted_at = Column(DateTime(timezone=True))
     options = relationship('ExpertReviewOption', cascade='all, delete-orphan')
+    assignment = relationship("FormAssignment", back_populates="review")
 
 
 class ExpertReviewOption(Base):
@@ -226,6 +296,7 @@ class FormReturn(Base):
     id = Column(BigInteger, primary_key=True)
     form_id = Column(BigInteger, ForeignKey('forms.id', ondelete='RESTRICT'), nullable=False)
     secretary_id = Column(BigInteger, ForeignKey('users.id'), nullable=False)
+    reason_id = Column(BigInteger, ForeignKey('return_reasons.id', ondelete='RESTRICT'))
     reason = Column(Text, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     resolved_at = Column(DateTime(timezone=True))
@@ -244,3 +315,4 @@ class FinalConclusion(Base):
     rejection_reason = Column(Text)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     __table_args__ = (UniqueConstraint('form_id', 'version'),)
+    form = relationship("Form", back_populates="final_conclusions")

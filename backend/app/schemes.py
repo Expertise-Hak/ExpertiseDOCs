@@ -1,6 +1,7 @@
 from pydantic import BaseModel, EmailStr, Field, ConfigDict
 from typing import Optional
 from datetime import date, datetime
+from decimal import Decimal
 
 
 class UserRegister(BaseModel):
@@ -42,8 +43,8 @@ class UserStatusUpdate(BaseModel):
 class CoauthorIn(BaseModel):
     id: int | None = None
     full_name: str = Field(min_length=2, max_length=255)
-    organization: str = Field(default="", max_length=255)
-    work_position: str = Field(default="", max_length=255)
+    organization: str = Field(default='', max_length=255)
+    work_position: str = Field(default='', max_length=255)
 
 
 class CoauthorOut(BaseModel):
@@ -55,12 +56,17 @@ class CoauthorOut(BaseModel):
 
 class FormDraftCreate(BaseModel):
     type: str | None = Field(default=None, max_length=100)
+    title: str | None = Field(default=None, max_length=1000)
+    author_organization: str | None = Field(default=None, max_length=500)
+    editor: str | None = Field(default=None, max_length=255)
     coauthors: list[CoauthorIn] = Field(default_factory=list)
     publication_place: str | None = Field(default=None, max_length=500)
     publication_date: date | None = None
+    first_disclosure_date: date | None = None
     language: str = Field(default='ru', max_length=50)
     direction: str | None = Field(default=None, max_length=255)
     field: str | None = Field(default=None, min_length=1, max_length=255)
+    print_sheets: Decimal | None = Field(default=None, gt=0, max_digits=8, decimal_places=2)
     file_ids: list[int] = Field(default_factory=list)
 
 
@@ -81,15 +87,33 @@ class FormFileOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class FormEventOut(BaseModel):
+    id: int
+    action: str
+    from_status: str | None = None
+    to_status: str | None = None
+    comment: str | None = None
+    actor_id: int | None = None
+    created_at: datetime
+
+
 class FormResponse(BaseModel):
     id: int
     author_id: int
+    author_name: str
     status: str
+    status_label: str
+    status_message: str
     type: str | None
+    title: str | None
+    author_organization: str | None
+    editor: str | None
     language: str
     direction: str | None
     publication_place: str | None
     publication_date: date | None
+    first_disclosure_date: date | None
+    print_sheets: Decimal | None
     field_id: int | None
     field_name: str | None = None
     coauthors: list[CoauthorOut]
@@ -98,6 +122,8 @@ class FormResponse(BaseModel):
     updated_at: datetime
     submitted_at: datetime | None
     is_critical: bool
+    available_actions: list[str] = Field(default_factory=list)
+    history: list[FormEventOut] = Field(default_factory=list)
 
 
 class ReturnRequest(BaseModel):
@@ -117,3 +143,44 @@ class ReviewSave(BaseModel):
 
 class ConclusionCreate(BaseModel):
     content: str = Field(min_length=1)
+
+
+class AuthorCertificateCreate(BaseModel):
+    material_type: str = Field(min_length=1, max_length=100)
+    title: str = Field(min_length=1, max_length=1000)
+    print_sheets: Decimal = Field(gt=0, max_digits=8, decimal_places=2)
+    russian_title: str | None = Field(default=None, max_length=1000)
+    all_authors_are_students: bool = False
+    supervisor_full_name: str | None = Field(default=None, max_length=255)
+
+
+class CertificateSignRequest(BaseModel):
+    supervisor_full_name: str | None = Field(default=None, max_length=255)
+
+
+class CertificateCheckRequest(BaseModel):
+    original_matches: bool
+    title_matches: bool
+    signatures_present: bool
+    comment: str | None = Field(default=None, max_length=4000)
+
+
+class AuthorCertificateResponse(BaseModel):
+    id: int
+    form_id: int
+    version: int
+    material_type: str
+    title: str
+    russian_title: str | None = None
+    print_sheets: Decimal
+    pdf_file_id: int
+    docx_file_id: int
+    all_authors_are_students: bool
+    supervisor_full_name: str | None = None
+    signed_by: int | None = None
+    signed_by_name: str | None = None
+    signed_at: datetime | None = None
+    scan_file_id: int | None = None
+    scan_uploaded_at: datetime | None = None
+    generation_ms: int
+    audit: list[dict] = Field(default_factory=list)
