@@ -1,8 +1,7 @@
-import { useState } from 'react';
-import type { FormEvent } from 'react';
-import { createForm, updateForm, submitForm, uploadFile } from '../api/forms';
+import { useEffect, useState } from 'react';
+import { createForm, updateForm, submitForm, uploadFile, getForm, getReturns } from '../api/forms';
 import { MOCK_FIELDS, MOCK_MATERIAL_TYPES, MOCK_LANGUAGES } from '../api/mock';
-import type { WizardData, Coauthor, FileType } from '../types';
+import type { WizardData, Coauthor, FileType, FormReturn } from '../types';
 
 const STEPS = ['Данные', 'Файлы', 'Проверка', 'Отправка'];
 
@@ -23,16 +22,45 @@ const EMPTY: WizardData = {
 };
 
 interface Props {
+  formId?: number | null;
   onDone: () => void;
   onCancel: () => void;
 }
 
-export function RequestWizardPage({ onDone, onCancel }: Props) {
+export function RequestWizardPage({ formId = null, onDone, onCancel }: Props) {
   const [step, setStep] = useState(0);
   const [data, setData] = useState<WizardData>(EMPTY);
-  const [formId, setFormId] = useState<number | null>(null);
+  const [currentFormId, setCurrentFormId] = useState<number | null>(formId);
+  const [returns, setReturns] = useState<FormReturn[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(!!formId);
+
+  useEffect(() => {
+    if (!formId) return;
+    setInitialLoading(true);
+    Promise.all([getForm(formId), getReturns(formId)])
+      .then(([form, formReturns]) => {
+        setData({
+          type: form.type ?? '',
+          coauthors: form.coauthors ?? [],
+          editor: '',
+          publication_place: form.publication_place ?? '',
+          publication_date: form.publication_date ?? '',
+          language: form.language ?? 'ru',
+          field: form.field_name ?? '',
+          direction: form.direction ?? '',
+          title: form.field_name ?? '',
+          printed_sheets: '1.0',
+          files: form.files.map((f) => ({ id: f.id, name: f.name, type: f.type, size: f.size })),
+          author_certificate_uploaded: form.files.some((f) => f.type === 'material'),
+          abstract_uploaded: form.files.some((f) => f.type === 'research' || f.type === 'theses'),
+        });
+        setReturns(formReturns);
+      })
+      .catch((e) => setError(e.message))
+      .finally(() => setInitialLoading(false));
+  }, [formId]);
 
   function set<K extends keyof WizardData>(key: K, value: WizardData[K]) {
     setData((d) => ({ ...d, [key]: value }));
@@ -57,6 +85,7 @@ export function RequestWizardPage({ onDone, onCancel }: Props) {
       const uploaded = await uploadFile(file, type);
       set('files', [...data.files, { id: uploaded.id, name: uploaded.name, type: uploaded.type as FileType, size: uploaded.size }]);
       if (type === 'research' || type === 'theses') set('abstract_uploaded', true);
+      if (type === 'material') set('author_certificate_uploaded', true);
     } catch (e: any) {
       setError(e.message);
     }
@@ -100,11 +129,11 @@ export function RequestWizardPage({ onDone, onCancel }: Props) {
         field: data.field || null,
         file_ids: data.files.map((f) => f.id),
       };
-      if (formId === null) {
+      if (currentFormId === null) {
         const created = await createForm(payload);
-        setFormId(created.id);
+        setCurrentFormId(created.id);
       } else {
-        await updateForm(formId, payload);
+        await updateForm(currentFormId, payload);
       }
       onDone();
     } catch (e: any) {
@@ -134,7 +163,7 @@ export function RequestWizardPage({ onDone, onCancel }: Props) {
         field: data.field,
         file_ids: data.files.map((f) => f.id),
       };
-      let id = formId;
+      let id = currentFormId;
       if (id === null) {
         const created = await createForm(payload);
         id = created.id;
@@ -168,12 +197,23 @@ export function RequestWizardPage({ onDone, onCancel }: Props) {
     setStep((s) => Math.max(0, s - 1));
   }
 
+  if (initialLoading) {
+    return <div className="loader">Загрузка заявки…</div>;
+  }
+
   return (
     <div className="wizard-page">
       <div className="wizard-header">
         <button className="back-button" onClick={onCancel}>← Назад к заявкам</button>
-        <h1>Новая заявка</h1>
+        <h1>{currentFormId ? `Редактирование заявки №${currentFormId}` : 'Новая заявка'}</h1>
       </div>
+
+      {returns.length > 0 && (
+        <div className="error-banner" role="alert">
+          <strong>Причина возврата:</strong>
+          <p>{returns[0].reason}</p>
+        </div>
+      )}
 
       <div className="wizard-steps">
         {STEPS.map((label, i) => (
@@ -272,7 +312,7 @@ export function RequestWizardPage({ onDone, onCancel }: Props) {
               <label>Скан авторской справки *</label>
               <input type="file" onChange={(e) => {
                 const file = e.target.files?.[0];
-                if (file) handleFile(file, 'material').then(() => set('author_certificate_uploaded', true));
+                if (file) handleFile(file, 'material');
               }} />
               {data.author_certificate_uploaded && <div className="file-item">✓ Справка загружена</div>}
             </div>

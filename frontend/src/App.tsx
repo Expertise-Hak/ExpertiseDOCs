@@ -11,22 +11,39 @@ type Page = 'requests' | 'wizard' | 'certificate';
 function Root() {
   const { user, loading } = useAuth();
   const [page, setPage] = useState<Page>('requests');
+  const [editFormId, setEditFormId] = useState<number | null>(null);
 
   if (loading) return <div className="loader">Загрузка…</div>;
   if (!user) return <LoginPage />;
 
+  function openWizard(formId: number | null = null) {
+    setEditFormId(formId);
+    setPage('wizard');
+  }
+
+  function backToList() {
+    setEditFormId(null);
+    setPage('requests');
+  }
+
   return (
     <>
       <DashboardPage onNavigate={setPage} currentPage={page} />
-      {page === 'requests' && <RequestsPage onCreate={() => setPage('wizard')} />}
+      {page === 'requests' && (
+        <RequestsPage
+          onCreate={() => openWizard(null)}
+          onEdit={(id) => openWizard(id)}
+        />
+      )}
       {page === 'wizard' && (
         <RequestWizardPage
-          onDone={() => setPage('requests')}
-          onCancel={() => setPage('requests')}
+          formId={editFormId}
+          onDone={backToList}
+          onCancel={backToList}
         />
       )}
       {page === 'certificate' && (
-        <AuthorCertificatePage onBack={() => setPage('requests')} />
+        <AuthorCertificatePage onBack={backToList} />
       )}
     </>
   );

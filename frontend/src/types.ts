@@ -21,7 +21,8 @@ export type FormStatus =
   | 'awaiting_approvement'
   | 'approved'
   | 'rejected'
-  | 'archived';
+  | 'archived'
+  | 'withdrawn';
 
 export type FileType = 'material' | 'research' | 'theses';
 
@@ -68,6 +69,10 @@ export interface Form {
   updated_at: string;
   submitted_at: string | null;
   is_critical: boolean;
+  conclusion?: Conclusion | null;
+  conclusion_version?: number;
+  conclusion_confirmed_by?: string;
+  conclusion_confirmed_at?: string;
 }
 
 export interface FormDraft {
@@ -100,4 +105,14 @@ export interface WizardData {
   files: Array<{ id: number; name: string; type: FileType; size: number }>;
   author_certificate_uploaded: boolean;
   abstract_uploaded: boolean;
+}
+
+export interface Conclusion {
+  id: number;
+  version: number;
+  content: string;
+  status: 'draft' | 'submitted' | 'confirmed' | 'rejected';
+  confirmed_by?: string;
+  confirmed_at?: string;
+  created_at: string;
 }

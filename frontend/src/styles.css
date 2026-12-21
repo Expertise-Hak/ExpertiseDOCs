@@ -859,3 +859,89 @@ button {
   border-radius: 12px;
   overflow: hidden;
 }
+
+/* ОШИБКИ */
+
+.error-banner {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 12px;
+  padding: 16px 20px;
+  margin-bottom: 20px;
+  color: #b42318;
+}
+
+.error-banner strong {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 14px;
+}
+
+.error-banner p {
+  margin: 0;
+  font-size: 13px;
+  color: #7a1a12;
+}
+
+.request-actions {
+  margin: 16px 0;
+  display: flex;
+  gap: 12px;
+}
+
+.withdraw-button {
+  background: #ffffff;
+  color: #b42318;
+  border: 1.5px solid #fecaca;
+  border-radius: 10px;
+  padding: 10px 20px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.2s, border-color 0.2s;
+}
+
+.withdraw-button:hover:not(:disabled) {
+  background: #fef2f2;
+  border-color: #b42318;
+}
+
+.withdraw-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.hint-text {
+  color: #8a94a6;
+  font-size: 13px;
+  margin: 12px 0;
+}
+
+.conclusion-block {
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  border-radius: 16px;
+  padding: 20px 24px;
+  margin: 20px 0;
+}
+
+.conclusion-block h2 {
+  margin: 0 0 12px;
+  font-size: 18px;
+  color: #166534;
+}
+
+.conclusion-block p {
+  margin: 0 0 6px;
+  font-size: 14px;
+  color: #14532d;
+}
+
+.conclusion-warning {
+  background: #fef2f2;
+  color: #b42318;
+  padding: 10px 12px;
+  border-radius: 8px;
+  margin: 12px 0 !important;
+  font-size: 13px;
+}

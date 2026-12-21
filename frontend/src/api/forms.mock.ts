@@ -25,7 +25,7 @@ export const formsApiMock: FormsApi = {
     const newForm = {
       id: nextId++,
       author_id: 1,
-      status: 'draft',
+      status: 'draft' as const,
       type: data.type ?? null,
       language: data.language ?? 'ru',
       direction: data.direction ?? null,
@@ -47,7 +47,12 @@ export const formsApiMock: FormsApi = {
     await delay(300);
     const idx = MOCK_FORMS.findIndex((f) => f.id === id);
     if (idx === -1) throw new Error(`Заявка №${id} не найдена`);
-    const updated = { ...MOCK_FORMS[idx], ...data, updated_at: new Date().toISOString() };
+    const updated = {
+      ...MOCK_FORMS[idx],
+      ...data,
+      status: 'draft' as const,
+      updated_at: new Date().toISOString(),
+    };
     MOCK_FORMS[idx] = updated;
     return updated;
   },
@@ -57,12 +62,27 @@ export const formsApiMock: FormsApi = {
     if (idx === -1) throw new Error(`Заявка №${id} не найдена`);
     const submitted = {
       ...MOCK_FORMS[idx],
-      status: 'submitted',
+      status: 'submitted' as const,
       submitted_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
     MOCK_FORMS[idx] = submitted;
     return submitted;
+  },
+  async withdrawForm(id) {
+    await delay(300);
+    const idx = MOCK_FORMS.findIndex((f) => f.id === id);
+    if (idx === -1) throw new Error(`Заявка №${id} не найдена`);
+    if (MOCK_FORMS[idx].status !== 'submitted') {
+      throw new Error('Отзыв возможен только до приёма');
+    }
+    const withdrawn = {
+      ...MOCK_FORMS[idx],
+      status: 'withdrawn' as const,
+      updated_at: new Date().toISOString(),
+    };
+    MOCK_FORMS[idx] = withdrawn;
+    return withdrawn;
   },
   async uploadFile(file, type) {
     await delay(500);

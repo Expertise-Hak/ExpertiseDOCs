@@ -103,6 +103,38 @@ export const MOCK_FORMS: Form[] = [
     submitted_at: '2026-12-05T09:30:00Z',
     is_critical: false,
   },
+  {
+    id: 5,
+    author_id: 1,
+    status: 'approved',
+    type: 'article',
+    language: 'ru',
+    direction: null,
+    publication_place: 'Москва, журнал «Квант»',
+    publication_date: '2026-11-01',
+    field_id: 4,
+    field_name: 'Квантовые технологии',
+    coauthors: [],
+    files: [
+      { id: 5, name: 'article_final.pdf', type: 'material', size: 300000, checksum: 'xyz999' },
+    ],
+    created_at: '2026-10-01T10:00:00Z',
+    updated_at: '2026-10-15T12:00:00Z',
+    submitted_at: '2026-10-01T10:30:00Z',
+    is_critical: false,
+    conclusion: {
+      id: 1,
+      version: 1,
+      content: 'Материал не содержит сведений, составляющих государственную тайну. Публикация разрешена.',
+      status: 'confirmed',
+      confirmed_by: 'Петрова П.П. (Секретарь КВЭК)',
+      confirmed_at: '2026-10-15T12:00:00Z',
+      created_at: '2026-10-14T09:00:00Z',
+    },
+    conclusion_version: 1,
+    conclusion_confirmed_by: 'Петрова П.П.',
+    conclusion_confirmed_at: '2026-10-15T12:00:00Z',
+  },
 ];
 
 export const MOCK_RETURNS: FormReturn[] = [

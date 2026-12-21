@@ -26,6 +26,16 @@ export interface CertificateData {
   publication_date: string;
 }
 
+export interface ConclusionData {
+  form_id: number;
+  title: string;
+  field: string;
+  version: number;
+  content: string;
+  confirmed_by: string;
+  confirmed_at: string;
+}
+
 function buildLines(data: CertificateData): string[] {
   const lines: string[] = [];
   lines.push('АВТОРСКАЯ СПРАВКА');
@@ -60,22 +70,16 @@ function buildLines(data: CertificateData): string[] {
   return lines;
 }
 
-// Кэш base64 шрифта
+// Кэш base64 шрифта Roboto
 let cachedFontBase64: string | null = null;
 
 async function loadRobotoBase64(): Promise<string> {
   if (cachedFontBase64) return cachedFontBase64;
 
-  // Берём обычный TTF Roboto с CDN (поддерживает кириллицу)
-  const url = 'https://cdn.jsdelivr.net/npm/@fontsource/roboto@5.0.8/files/roboto-cyrillic-400-normal.woff';
-  // jsPDF ждёт TTF, поэтому возьмём TTF с GitHub (или другой источник)
-  // Используем надёжный CDN с TTF:
   const ttfUrl = 'https://cdn.jsdelivr.net/gh/googlefonts/roboto@main/src/hinted/Roboto-Regular.ttf';
-
   const resp = await fetch(ttfUrl);
   const arrayBuffer = await resp.arrayBuffer();
 
-  // Конвертируем ArrayBuffer в base64
   let binary = '';
   const bytes = new Uint8Array(arrayBuffer);
   const chunkSize = 0x8000;
@@ -88,7 +92,6 @@ async function loadRobotoBase64(): Promise<string> {
 
 export async function generatePDFAsync(data: CertificateData): Promise<Blob> {
   const fontBase64 = await loadRobotoBase64();
-
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
 
   doc.addFileToVFS('Roboto-Regular.ttf', fontBase64);
@@ -98,19 +101,16 @@ export async function generatePDFAsync(data: CertificateData): Promise<Blob> {
   const pageWidth = doc.internal.pageSize.getWidth();
   let y = 15;
 
-  // Шапка
   doc.setFontSize(9);
   doc.setTextColor(138, 148, 166);
   doc.text('Научно-технологический университет «Сириус»', pageWidth / 2, y, { align: 'center' });
   y += 10;
 
-  // Заголовок
   doc.setFontSize(16);
   doc.setTextColor(26, 26, 46);
   doc.text('АВТОРСКАЯ СПРАВКА', pageWidth / 2, y, { align: 'center' });
   y += 4;
 
-  // Линия
   doc.setDrawColor(75, 190, 207);
   doc.setLineWidth(0.5);
   doc.line(20, y, pageWidth - 20, y);
@@ -144,7 +144,6 @@ export async function generatePDFAsync(data: CertificateData): Promise<Blob> {
 
   y += 6;
 
-  // Авторы
   doc.setFontSize(12);
   doc.setTextColor(26, 26, 46);
   doc.text('Авторы:', 20, y);
@@ -192,7 +191,6 @@ export async function generatePDFAsync(data: CertificateData): Promise<Blob> {
     doc.text('Подпись научного руководителя: _________________', 20, y);
   }
 
-  // Подвал
   const pageHeight = doc.internal.pageSize.getHeight();
   doc.setFontSize(8);
   doc.setTextColor(160, 170, 184);
@@ -221,6 +219,117 @@ export async function generateDOCX(data: CertificateData): Promise<Blob> {
 
   const doc = new Document({
     sections: [{ children: paragraphs }],
+  });
+
+  return Packer.toBlob(doc);
+}
+
+// ─── Заключение (AUT-07) ─────────────────────────────────────
+
+export async function generateConclusionPDFAsync(data: ConclusionData): Promise<Blob> {
+  const fontBase64 = await loadRobotoBase64();
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+
+  doc.addFileToVFS('Roboto-Regular.ttf', fontBase64);
+  doc.addFont('Roboto-Regular.ttf', 'Roboto', 'normal');
+  doc.setFont('Roboto');
+
+  const pageWidth = doc.internal.pageSize.getWidth();
+  let y = 15;
+
+  doc.setFontSize(9);
+  doc.setTextColor(138, 148, 166);
+  doc.text('Научно-технологический университет «Сириус»', pageWidth / 2, y, { align: 'center' });
+  y += 10;
+
+  doc.setFontSize(16);
+  doc.setTextColor(26, 26, 46);
+  doc.text('ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ', pageWidth / 2, y, { align: 'center' });
+  y += 4;
+
+  doc.setDrawColor(75, 190, 207);
+  doc.setLineWidth(0.5);
+  doc.line(20, y, pageWidth - 20, y);
+  y += 10;
+
+  doc.setFontSize(11);
+  doc.setTextColor(26, 26, 46);
+  doc.text(`Заявка №${data.form_id}`, 20, y);
+  y += 6;
+  doc.text(`Название: ${data.title}`, 20, y);
+  y += 6;
+  doc.text(`Направление: ${data.field}`, 20, y);
+  y += 6;
+  doc.text(`Версия: ${data.version}`, 20, y);
+  y += 10;
+
+  const contentLines = doc.splitTextToSize(data.content, pageWidth - 40);
+  contentLines.forEach((line: string) => {
+    if (y > 270) {
+      doc.addPage();
+      y = 20;
+    }
+    doc.text(line, 20, y);
+    y += 6;
+  });
+
+  y += 10;
+  doc.setFontSize(10);
+  doc.setTextColor(138, 148, 166);
+  doc.text(`Утверждено: ${data.confirmed_by}`, 20, y);
+  y += 5;
+  doc.text(`Дата утверждения: ${new Date(data.confirmed_at).toLocaleString('ru')}`, 20, y);
+
+  y += 10;
+  doc.setFontSize(9);
+  doc.setTextColor(180, 35, 24);
+  const warning =
+    'Экспертное заключение о запрете или ограничениях не является разрешением на публикацию.';
+  const warningLines = doc.splitTextToSize(warning, pageWidth - 40);
+  doc.text(warningLines, 20, y);
+
+  return doc.output('blob');
+}
+
+export async function generateConclusionDOCX(data: ConclusionData): Promise<Blob> {
+  const doc = new Document({
+    sections: [
+      {
+        children: [
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            children: [new TextRun({ text: 'ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ', bold: true, size: 32 })],
+          }),
+          new Paragraph({ text: '' }),
+          new Paragraph({ children: [new TextRun({ text: `Заявка №${data.form_id}`, bold: true })] }),
+          new Paragraph({ text: `Название: ${data.title}` }),
+          new Paragraph({ text: `Направление: ${data.field}` }),
+          new Paragraph({ text: `Версия: ${data.version}` }),
+          new Paragraph({ text: '' }),
+          ...data.content.split('\n').map((line) => new Paragraph({ text: line })),
+          new Paragraph({ text: '' }),
+          new Paragraph({ children: [new TextRun({ text: `Утверждено: ${data.confirmed_by}`, italics: true })] }),
+          new Paragraph({
+            children: [
+              new TextRun({
+                text: `Дата утверждения: ${new Date(data.confirmed_at).toLocaleString('ru')}`,
+                italics: true,
+              }),
+            ],
+          }),
+          new Paragraph({ text: '' }),
+          new Paragraph({
+            children: [
+              new TextRun({
+                text: 'Экспертное заключение о запрете или ограничениях не является разрешением на публикацию.',
+                color: 'b42318',
+                bold: true,
+              }),
+            ],
+          }),
+        ],
+      },
+    ],
   });
 
   return Packer.toBlob(doc);
