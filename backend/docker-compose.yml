@@ -1,12 +1,11 @@
-version: "3.9"
 
 services:
   db:
     image: postgres:15-alpine
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
-      POSTGRES_DB: auth_db
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-auth_db}
     ports:
       - "5432:5432"
     volumes:
@@ -15,7 +14,7 @@ services:
       - ./migrations/02_init.sql:/docker-entrypoint-initdb.d/02_init.sql:ro
       - ./migrations/03_init.sql:/docker-entrypoint-initdb.d/03_author_submission_cabinet.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d auth_db"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -25,8 +24,8 @@ services:
     ports:
       - "8000:8000"
     environment:
-      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-password}@db:5432/auth_db
-      SECRET_KEY: ${SECRET_KEY}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-auth_db}
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
       STORAGE_DIR: /app/storage
     volumes:
       - uploads:/app/storage
