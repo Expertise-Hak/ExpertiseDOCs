@@ -76,7 +76,7 @@ export function earliestDisclosure(today = new Date()) {
 
 export function disclosureError(d: FormDraft) {
   return dateError(d.first_disclosure_date, false) ||
-    (d.publication_date && d.first_disclosure_date > d.publication_date
+    (!dateError(d.publication_date) && d.first_disclosure_date > d.publication_date
       ? 'Первое раскрытие не может быть позже публикации' : '');
 }
 

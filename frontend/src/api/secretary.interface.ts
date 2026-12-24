@@ -62,9 +62,11 @@ export interface Office {
   archive?: { at: string; until: string; version: number };
 }
 
+export type CheckInput = Pick<Check, 'marks' | 'originals' | 'note'>;
+
 export type Command =
-  | { kind: 'check'; marks: Check['marks']; originals: boolean; note: string }
-  | { kind: 'accept' }
+  | ({ kind: 'check' } & CheckInput)
+  | { kind: 'accept'; inspection?: CheckInput }
   | { kind: 'return'; reason: string; note: string }
   | { kind: 'route'; fieldId: number }
   | { kind: 'team'; members: number[]; chair: number; limits: Limits }

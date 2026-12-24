@@ -1,6 +1,7 @@
+import { DateField } from './DateField';
 import { dateError, emailError } from '../api/validation';
 import { useFieldError } from './useFieldError';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { acceptanceError, checks, demoLimits, exclusion, expertName, experts, last, opinions,
   reasons, registered, routeFor, suggest, teamError } from '../api/secretaryRules';
 import { USE_MOCK } from '../api/client';
@@ -22,14 +23,17 @@ export function Inspection({ f, run }: ActionProps) {
   const [note, setNote] = useState(saved?.note ?? '');
   const [reason, setReason] = useState('');
   const [comment, setComment] = useState('');
+  const items = checks(f);
+  const inspection = { marks, originals: paper, note };
   const dirty = !saved || saved.note !== note || paper !== saved.originals ||
-    checks(f).some(([key]) => !!marks[key] !== !!saved.marks[key]);
-  const issue = acceptanceError(f);
+    items.some(([key]) => !!marks[key] !== !!saved.marks[key]);
+  const issueId = useId();
+  const issue = acceptanceError(f, { marks, version: f.version ?? 0 });
   return <>
     {USE_MOCK && <section className="request-card">
       <h2>Проверка комплекта · v{f.version}</h2>
-      <p>Сверьте документы вручную. Непроверенные пункты блокируют приём.</p>
-      {checks(f).map(([key, label]) => <label key={key} className="sec-check">
+      <p className="hint-text">Отметьте все обязательные пункты. При приёме проверка сохранится автоматически.</p>
+      {items.map(([key, label]) => <label key={key} className="sec-check">
         <input type="checkbox" checked={!!marks[key]} onChange={e => setMarks({ ...marks, [key]: e.target.checked })} />
         {label}
       </label>)}
@@ -40,11 +44,11 @@ export function Inspection({ f, run }: ActionProps) {
       </label>
       <div className="request-actions">
         <button className="save-draft-button" disabled={!dirty}
-          onClick={() => run({ kind: 'check', marks, originals: paper, note })}>Сохранить проверку</button>
-        <button className="new-request-button" disabled={!!issue || dirty}
-          onClick={() => run({ kind: 'accept' }, 'Принять проверенную заявку №' + f.id + '?')}>Принять заявку</button>
+          onClick={() => run({ kind: 'check', ...inspection })}>Сохранить проверку</button>
+        <button className="new-request-button" disabled={!!issue} aria-describedby={issue ? issueId : undefined}
+          onClick={() => run({ kind: 'accept', inspection: dirty ? inspection : undefined }, 'Принять проверенную заявку №' + f.id + '?')}>Принять заявку</button>
       </div>
-      {(dirty || issue) && <small>{issue || 'Сначала сохраните изменения проверки'}</small>}
+      {issue && <small id={issueId} role="status" className="hint-text">{issue}</small>}
     </section>}
     <section className="request-card">
       <h2>Возврат автору</h2>
@@ -161,7 +165,7 @@ export function Review({ f, run }: ActionProps) {
         <p>Проверьте формулировку по решению комиссии. Подписанные мнения войдут в документ вместе с текстом ниже. Регистрация не означает утверждение.</p>
         <div className="author-grid">
           <label className="form-row">Номер ЭЗ *<input required {...numberField.props} maxLength={50} value={number} onChange={e => setNumber(e.target.value)} />{numberField.hint}</label>
-          <label className="form-row">Дата регистрации *<input type="date" required {...registration.props} {...registration.dateInput} value={date} onChange={e => setDate(e.target.value)} />{registration.hint}</label>
+          <DateField label="Дата регистрации" required field={registration} value={date} onChange={setDate} />
         </div>
         <label className="form-row">Текст заключения *<textarea required {...bodyField.props} value={text} onChange={e => setText(e.target.value)} />{bodyField.hint}</label>
         <button className="new-request-button"

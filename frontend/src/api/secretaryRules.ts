@@ -1,7 +1,7 @@
 import { validOpinion } from './expertRules';
 import { allStudents, approved, detailsError, draftOf, packageError } from './authorRules';
 import type { Form } from '../types';
-import type { Route, Limits, Team, Opinion } from './secretary.interface';
+import type { Check, Route, Limits, Team, Opinion } from './secretary.interface';
 
 export const reasons = ['Неполный комплект документов', 'Ошибка в авторской справке',
   'Несовпадение сведений', 'Нечитаемый файл', 'Недостаточно сведений', 'Нарушение срока подачи'];
@@ -26,13 +26,13 @@ export function checks(f: Form) {
 
 export const last = <T>(items?: T[]) => items?.[items.length - 1];
 
-export function acceptanceError(f: Form) {
-  const check = last(f.office?.checks);
+export function acceptanceError(f: Form, check: Pick<Check,'marks'|'version'> | undefined = last(f.office?.checks)) {
+  if (!['submitted','values_check'].includes(f.status)) return 'Приём недоступен в текущем статусе';
   if (!f.submitted_at || !f.version) return 'Нет зафиксированной подачи';
   const issue = detailsError(draftOf(f), true) || packageError(f);
   if (issue) return 'Неполная заявка. Замечание для автора: ' + issue;
   if (!check || check.version !== f.version || checks(f).some(([key]) => check.marks[key] !== true))
-    return 'Сохраните полностью пройденный чек-лист этой версии';
+    return 'Завершите чек-лист текущей версии заявки';
   return '';
 }
 

@@ -15,17 +15,17 @@ export const STATUS_LABELS: Record<FormStatus, string> = {
   withdrawn: 'Отозвана',
 };
 
-export const STATUS_COLORS: Record<FormStatus, string> = {
-  draft: '#8a94a6',
-  submitted: '#4bbecf',
-  accepted: '#2a8a99',
-  values_check: '#2a8a99',
-  external: '#7257a5',
-  collected: '#2a8a99',
-  under_review: '#f0a020',
-  awaiting_approvement: '#f0a020',
-  approved: '#2e7d32',
-  rejected: '#b42318',
-  archived: '#8a94a6',
-  withdrawn: '#8a94a6',
+export const STATUS_TONES: Record<FormStatus, 'neutral' | 'info' | 'review' | 'success' | 'warning'> = {
+  draft: 'neutral',
+  submitted: 'info',
+  accepted: 'info',
+  values_check: 'info',
+  external: 'review',
+  collected: 'info',
+  under_review: 'review',
+  awaiting_approvement: 'review',
+  approved: 'success',
+  rejected: 'warning',
+  archived: 'neutral',
+  withdrawn: 'neutral',
 };

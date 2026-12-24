@@ -51,10 +51,10 @@ function Root() {
 
   return (
     <>
-      <DashboardPage onNavigate={p => {
-        backToList();
-        setPage(p);
-      }} currentPage={active} onLogout={() => backToList()} />
+      <DashboardPage items={[
+        {label: 'Мои заявки', active: active !== 'certificate', action: () => backToList()},
+        {label: 'Авторская справка', active: active === 'certificate', action: () => { backToList(); setPage('certificate'); }},
+      ]} onLogout={() => backToList()} />
       {active === 'requests' && (
         <RequestsPage
           key={user.id}

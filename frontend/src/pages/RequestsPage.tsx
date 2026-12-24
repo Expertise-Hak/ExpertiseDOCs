@@ -122,11 +122,11 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
   }
 
   if (loading) return <div className="loader">Загрузка…</div>;
-  if (error && !selected) return <div className="requests-page">
+  if (error && !selected) return <main className="requests-page">
     <p className="error" role="alert">{error}</p>
     <button className="back-button" onClick={() => setAttempt(attempt + 1)}>Повторить</button>
     {detail && <button className="back-button" onClick={() => onSelect(null)}>К списку</button>}
-  </div>;
+  </main>;
 
   if (selected) {
     const returns = selected.returns ?? [];
@@ -144,7 +144,7 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
       selected.status === 'archived';
 
     return (
-      <div className="requests-page">
+      <main className="requests-page">
         <button className="back-button" onClick={() => onSelect(null)}>← Назад</button>
         <h1>Заявка №{selected.id} · {selected.title || 'Без названия'}</h1>
         {error && <div role="alert" className="error">{error}</div>}
@@ -164,20 +164,26 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
 
         <div className="request-card">
           <p><strong>Статус:</strong> <Status f={selected} /></p>
-          <p><strong>Вид:</strong> {typeLabel(selected.type)}</p>
-          <p><strong>Направление:</strong> {selected.field_name ?? '—'}</p>
-          <p><strong>Место публикации:</strong> {selected.publication_place ?? '—'}</p>
-          <p><strong>Дата публикации:</strong> {selected.publication_date ?? '—'}</p>
-          <p><strong>Язык:</strong> {selected.language === 'ru' ? 'Русский' : selected.language === 'en' ? 'Английский' : 'Другой иностранный'}</p>
-          {selected.russian_title && <p>Перевод названия: {selected.russian_title}</p>}
-          <p>Авторы: {[selected.author_name, ...selected.coauthors.map(c => c.full_name)].filter(Boolean).join(', ')}</p>
-          {selected.editor && <p>Редактор: {selected.editor}</p>}
-          {selected.print_sheets && <p>Печатные листы: {selected.print_sheets}</p>}
-          <p><strong>Создана:</strong> {new Date(selected.created_at).toLocaleString('ru')}</p>
-          {selected.submitted_at && <p><strong>Отправлена:</strong> {new Date(selected.submitted_at).toLocaleString('ru')}</p>}
-          <p>Первое раскрытие: {deadline || '—'} · версия подачи: {selected.version || '—'}</p>
-          {deadline && !canDownloadConclusion && <p className={selected.is_critical ? 'critical' : ''}>
-            {selected.is_critical && 'Критический срок • '}до раскрытия осталось рабочих дней: {workingDays(deadline)}</p>}
+          <div className="record-columns">
+            <div>
+              <p><strong>Вид:</strong> {typeLabel(selected.type)}</p>
+              <p><strong>Направление:</strong> {selected.field_name ?? '—'}</p>
+              <p><strong>Место публикации:</strong> {selected.publication_place ?? '—'}</p>
+              <p><strong>Дата публикации:</strong> {selected.publication_date ?? '—'}</p>
+              <p><strong>Язык:</strong> {selected.language === 'ru' ? 'Русский' : selected.language === 'en' ? 'Английский' : 'Другой иностранный'}</p>
+              {selected.russian_title && <p>Перевод названия: {selected.russian_title}</p>}
+            </div>
+            <div>
+              <p>Авторы: {[selected.author_name, ...selected.coauthors.map(c => c.full_name)].filter(Boolean).join(', ')}</p>
+              {selected.editor && <p>Редактор: {selected.editor}</p>}
+              {selected.print_sheets && <p>Печатные листы: {selected.print_sheets}</p>}
+              <p><strong>Создана:</strong> {new Date(selected.created_at).toLocaleString('ru')}</p>
+              {selected.submitted_at && <p><strong>Отправлена:</strong> {new Date(selected.submitted_at).toLocaleString('ru')}</p>}
+              <p>Первое раскрытие: {deadline || '—'} · версия подачи: {selected.version || '—'}</p>
+              {deadline && !canDownloadConclusion && <p className={selected.is_critical ? 'critical' : ''}>
+                {selected.is_critical && 'Критический срок • '}до раскрытия осталось рабочих дней: {workingDays(deadline)}</p>}
+            </div>
+          </div>
           {selected.files.map(file => <button key={file.id} disabled={pending} className="back-button"
             onClick={() => saveFile(selected.id, file.id, file.name)}>Скачать {file.name}</button>)}
           {selected.certificates?.map(c => <details key={c.version}>
@@ -263,7 +269,7 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
               onClick={() => saveFile(selected.id, file.id, file.name)}>{file.name}</button>)}
           </details>)}
         </section>
-      </div>
+      </main>
     );
   }
 
@@ -275,7 +281,7 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
   });
 
   return (
-    <div className="requests-page">
+    <main className="requests-page">
       <div className="requests-header">
         <h1>Мои заявки</h1>
         <button className="new-request-button" onClick={onCreate}>+ Новая заявка</button>
@@ -289,19 +295,24 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
       ) : (
         <>
           <div className="requests-filters">
-            <input
-              type="text"
-              aria-label="Поиск по заявкам"
-              placeholder="Номер, название, направление или место…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-            <select aria-label="Статус" value={filter} onChange={(e) => setFilter(e.target.value as FormStatus | 'all')}>
-              <option value="all">Все статусы</option>
-              {Object.entries(STATUS_LABELS).map(([k, v]) => (
-                <option key={k} value={k}>{v}</option>
-              ))}
-            </select>
+            <label className="form-row">Поиск по заявкам
+              <input
+                type="search"
+                placeholder="Номер, название, направление или место…"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </label>
+            <label className="form-row">Статус
+              <select value={filter} onChange={(e) => setFilter(e.target.value as FormStatus | 'all')}>
+                <option value="all">Все статусы</option>
+                {Object.entries(STATUS_LABELS).map(([k, v]) => (
+                  <option key={k} value={k}>{v}</option>
+                ))}
+              </select>
+            </label>
+            {(search || filter !== 'all') && <button className="back-button"
+              onClick={() => {setSearch(''); setFilter('all');}}>Сбросить</button>}
           </div>
 
           <div className="requests-list">
@@ -322,6 +333,6 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
           </div>
         </>
       )}
-    </div>
+    </main>
   );
 }

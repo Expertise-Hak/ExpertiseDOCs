@@ -1,4 +1,5 @@
 // Run from the login screen on a disposable Vite origin. Only the fixture files are generated in code.
+import { secretaryApi } from '../src/api/secretary';
 import { USE_MOCK } from '../src/api/client';
 import { generateConclusionDOCX, generateConclusionPDFAsync } from '../src/api/certificate';
 
@@ -37,7 +38,7 @@ export async function testChairUI(withAdmin = false) {
     field.dispatchEvent(new Event('change',{bubbles:true}));
     await expect(name);
   }
-  const login = async account => { await click('выбрать автора'); await click(account+'@example.com'); };
+  const login = async account => { await click('выбрать аккаунт'); await click(account+'@example.com'); };
   const logout = async () => { await click('Выйти'); await expect('Вход в систему'); };
   const open = async account => { await login(account); await click(title); };
   const tick = async (index=0) => {
@@ -98,7 +99,7 @@ export async function testChairUI(withAdmin = false) {
     await fill('select','Математическая робототехника',2);
     await fill('input[inputmode=decimal]','1.5');
     await fill('input[placeholder^="Журнал"]','Учебный журнал');
-    await fill('input[type=date]','2032-04-15');
+    await fill('[data-date]','15.04.2032');
     await fill('input[type=email]','test@sirius.ru');
     await click('Далее');
     await upload(0,word,'example.docx');
@@ -114,9 +115,54 @@ export async function testChairUI(withAdmin = false) {
     await logout();
     await open('secretary');
     await expect('Проверка комплекта');
-    for (const box of all('.sec-check input:enabled')) { box.click(); await pause(); }
+    const accept = () => all('button').find(b => b.textContent==='Принять заявку');
+    const boxes = () => all('.sec-check:not(.sec-divider) input');
+    const note = () => document.querySelector('.request-card textarea');
+    await tick();
+    await fill('.request-card textarea','Начата проверка');
+    if (!accept().disabled) throw Error('partial checklist accepted');
     await click('Сохранить проверку');
+    await expect('Сохранена проверка');
+    await logout();
+    await open('secretary');
+    await expect('Проверка комплекта');
+    if (!boxes()[0].checked || note().value!=='Начата проверка') throw Error('partial not restored');
+    for (const box of boxes().slice(1)) { box.click(); await pause(); }
+    if (accept().disabled) throw Error('manual save or paper required');
+    await tick();
+    if (!accept().disabled) throw Error('unchecked item allowed');
+    await tick();
+    await fill('.request-card textarea','Готово к приёму');
+    const execute = secretaryApi.execute;
+    let attempts = 0;
+    try {
+      secretaryApi.execute = async () => {
+        attempts++;
+        await pause();
+        throw Error('Тестовый сбой приёма');
+      };
+      consent = false;
+      await click('Принять заявку');
+      if (attempts) throw Error('confirmation bypassed');
+      consent = true;
+      accept().click();
+      accept().click();
+      await expect('Тестовый сбой приёма');
+      if (attempts!==1 || visible('Принята заявка') || note().value!=='Готово к приёму' ||
+        boxes().some(box=>!box.checked)) throw Error('duplicate or lost input after failure');
+    } finally { secretaryApi.execute = execute; }
+    if (!withAdmin) {
+      // The original two-step path must reuse the saved check without duplicating it.
+      await click('Сохранить проверку');
+      await expect('Сохранена проверка');
+      await tick();
+      if (!accept().disabled) throw Error('saved check overrides unchecked item');
+      await tick();
+    }
     await click('Принять заявку');
+    await expect('Принята заявка');
+    const history = all('details').filter(el => el.querySelector('summary')?.textContent.startsWith('Проверка v'));
+    if (history.length!==2 || !history.at(-1).textContent.includes('Готово к приёму')) throw Error('inspection history');
     await click('Подтвердить маршрут');
     if (withAdmin) {
       await expect('кворум 3');
@@ -154,7 +200,14 @@ export async function testChairUI(withAdmin = false) {
     await open('secretary');
     await expect('Регистрация экспертного заключения');
     await fill('input[maxlength="50"]','UI-31');
-    await fill('input[type=date]','2026-12-23');
+    await fill('[data-date]','31.02.2027');
+    await click('Сформировать PDF и DOCX');
+    await expect('Такой даты не существует');
+    const number = document.querySelector('input[maxlength="50"]');
+    const date = document.querySelector('[data-date]');
+    if (number.value!=='UI-31' || (innerWidth>=768 && number.getBoundingClientRect().top!==date.getBoundingClientRect().top))
+      throw Error('registration alignment or number');
+    await fill('[data-date]','23.12.2026');
     await fill('textarea','Публикация запрещена');
     await click('Сформировать PDF и DOCX');
     await expect('Подписание ЭЗ');

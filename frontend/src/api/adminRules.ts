@@ -15,7 +15,7 @@ export function workload(forms: Form[]) {
 export function period(from: string, until: string, required = false) {
   return {
     from: dateError(from, required),
-    until: dateError(until, required) || (from && until && until < from ? 'Конец периода раньше начала' : ''),
+    until: dateError(until, required) || (!dateError(from) && until && until < from ? 'Конец периода раньше начала' : ''),
   };
 }
 

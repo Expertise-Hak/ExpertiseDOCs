@@ -1,3 +1,4 @@
+import { DateField } from './DateField';
 import { dateError, emailError } from '../api/validation';
 import { useFieldError, useFieldGroup } from './useFieldError';
 import { useEffect, useState } from 'react';
@@ -139,17 +140,17 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
     </label>;
   }
   if (loading) return <div className="loader">Загрузка заявки…</div>;
-  if (!fields.length || (formId && !form)) return <div className="wizard-page">
+  if (!fields.length || (formId && !form)) return <main className="wizard-page">
     <p role="alert">{error || 'Нет доступных направлений'}</p>
     <button className="back-button" onClick={() => setRetry(retry + 1)}>Повторить</button>
     <button className="back-button" onClick={onCancel}>К списку</button>
-  </div>;
+  </main>;
 
   const date = data.first_disclosure_date || data.publication_date;
   const days = workingDays(date);
   const author = user?.full_name ?? user?.email ?? '';
   const foreign = data.language !== 'ru';
-  return <div className="wizard-page">
+  return <main className="wizard-page">
     <div className="wizard-header">
       <button className="back-button" disabled={busy} onClick={onCancel}>← Назад к заявкам</button>
       <h1>{form ? 'Редактирование заявки №' + form.id : 'Новая заявка'}</h1>
@@ -160,7 +161,7 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
     {data.original_id && <p>Повторная экспертиза по заявке №{data.original_id}. Приложите новый комплект.</p>}
     <div className="wizard-steps">
       {STEPS.map((label, i) => <div key={label} aria-current={i === step ? 'step' : undefined} className={'wizard-step ' + (i === step ? 'active' : i < step ? 'done' : '')}>
-        <span className="wizard-step-number">{i + 1}</span><span>{label}</span>
+        <span className="wizard-step-number" aria-label={i < step ? "Завершено" : undefined}>{i < step ? "✓" : i + 1}</span><span>{label}</span>
       </div>)}
     </div>
     {!USE_MOCK && <p className="hint-text">Контакт, сведения об обучающихся и перевод названия не сохраняются сервером в черновике. При повторном открытии проверьте эти поля.</p>}
@@ -213,17 +214,13 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
           {inputs.hint('publication_place')}
         </label>
         <div className="author-grid">
-          <label className="form-row">Дата публикации *
-            <input type="date" required min={min} {...publication.props} {...publication.dateInput} value={data.publication_date} onChange={e => set('publication_date', e.target.value)} />
-            {publication.hint}
-          </label>
-          <label className="form-row">Первое раскрытие, если раньше
-            <input type="date" min={min} max={data.publication_date || undefined} {...disclosure.props} {...disclosure.dateInput} value={data.first_disclosure_date} onChange={e => set('first_disclosure_date', e.target.value)} />
-            {disclosure.hint}
-          </label>
+          <DateField label="Дата публикации" required min={min} field={publication}
+            value={data.publication_date} onChange={v => set('publication_date', v)} />
+          <DateField label="Первое раскрытие, если раньше" min={min} max={data.publication_date}
+            field={disclosure} value={data.first_disclosure_date} onChange={v => set('first_disclosure_date', v)} />
         </div>
         <small className="hint-text">
-          {date && 'Осталось рабочих дней: ' + days + '. '}Минимум 15 до первого раскрытия. В демо учитываются понедельник–пятница.
+          {!dateError(date) && 'Осталось рабочих дней: ' + days + '. '}До первого раскрытия нужно не менее 15 рабочих дней. В демо считаются дни с понедельника по пятницу.
         </small>
         <h2>Автор и соавторы</h2>
         <div className="summary"><p>{author}</p><p>{data.author_organization}</p>{foreign && <p>{AFFILIATION_EN}</p>}</div>
@@ -302,5 +299,5 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
         {step === 3 ? 'Отправить заявку' : 'Далее →'}
       </button>
     </div>
-  </div>;
+  </main>;
 }

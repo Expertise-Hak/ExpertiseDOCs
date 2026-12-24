@@ -28,12 +28,12 @@ export function LoginPage() {
     finally { setLoading(false); }
   }
   const address = useFieldError(emailError(email));
+  const secret = useFieldError(password ? '' : 'Введите пароль');
 
   async function handleSubmit(e: FormEvent, account?: string) {
     e.preventDefault();
     setError(null);
-    if (!account && !address.check()) return;
-    if (!account && !password) return setError('Введите пароль');
+    if (loading || (!account && ![address.check(), secret.check()].every(Boolean))) return;
     setLoading(true);
 
     try {
@@ -63,20 +63,18 @@ export function LoginPage() {
   }
 
   return (
-    <div className="login-page">
+    <main className="login-page">
       <div className="login-container">
         <header className="login-header">
-          <div className="brand-mark">✦</div>
-          <h1>Университет «Сириус»</h1>
-          <p className="subtitle">Экспертиза-Сириус</p>
+          <h1>Экспертиза-Сириус</h1>
         </header>
 
         <form noValidate className="login-card" onSubmit={handleSubmit}>
           <h2>Вход в систему</h2>
-          <p className="card-hint">{USE_MOCK ? 'Демо • только вымышленные материалы и данные' : 'Используйте корпоративную учётную запись'}</p>
+          <p className="card-hint">{USE_MOCK ? 'Демо-режим. Используйте только вымышленные данные.' : 'Используйте корпоративную учётную запись'}</p>
 
           {USE_MOCK && <button className="save-draft-button" type="button" disabled={loading}
-            onClick={toggleProvider} aria-expanded={provider}>Демо-вход без пароля • выбрать автора, секретаря, эксперта или администратора</button>}
+            onClick={toggleProvider} aria-expanded={provider}>Демо-вход · выбрать аккаунт</button>}
           {provider && <div className="certificate-actions demo-accounts">
             {accounts.map(u => <button type="button" className="add-button" key={u.id} disabled={loading}
               onClick={e => handleSubmit(e, u.email)}>
@@ -84,7 +82,7 @@ export function LoginPage() {
             </button>)}
           </div>}
           <div className="input-group">
-            <label htmlFor="email">Корпоративный email</label>
+            <label htmlFor="email">Корпоративный email *</label>
             <input
               id="email" {...address.props}
               type="email"
@@ -99,9 +97,9 @@ export function LoginPage() {
           </div>
 
           <div className="input-group">
-            <label htmlFor="password">Пароль</label>
+            <label htmlFor="password">Пароль *</label>
             <input
-              id="password"
+              id="password" {...secret.props}
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -110,6 +108,7 @@ export function LoginPage() {
               disabled={loading}
               placeholder="Введите пароль"
             />
+            {secret.hint}
           </div>
 
           {error && (
@@ -135,6 +134,6 @@ export function LoginPage() {
           <p>Научно-технологический университет «Сириус»</p>
         </footer>
       </div>
-    </div>
+    </main>
   );
 }

@@ -62,7 +62,7 @@ function OpinionEditor({ item, run }: ActionProps) {
       <textarea required {...missing.props} value={values.missing} onChange={e => set({...values, missing:e.target.value})} />
       {missing.hint}
     </label>}
-    <strong>Текст мнения</strong>
+    <h3>Текст мнения</h3>
     <p className="opinion-text">{opinionText(values) || 'Отметьте пункты и укажите ваше решение.'}</p>
     <div className="request-actions">
       <button className="save-draft-button" onClick={() => run({kind:'draft',input:values})}>Сохранить черновик</button>
@@ -194,7 +194,8 @@ export function ExpertPage() {
   }
 
   return <>
-    <DashboardPage />
+    <DashboardPage busy={busy} chair={selected?.isChair}
+      items={[{label: 'Мои назначения', active: true, action: () => load()}]} />
     <main className="requests-page secretary expert">
       <div className="requests-header">
         <h1>{selected ? 'Заявка №' + selected.form.id : 'Мои назначения'}</h1>
@@ -231,7 +232,7 @@ export function ExpertPage() {
               <span className="request-id">№{item.form.id} · {item.form.author_name}</span>
               <span className="request-title">{item.form.title || 'Без названия'}</span>
               <Deadline f={item.form} />
-              {item.isChair && <strong>Председатель КВЭК</strong>}
+              {item.isChair && <span className="role-badge role-chair">Председатель КВЭК</span>}
               <small>{item.notice}</small>
             </span>
             <Status f={item.form} />

@@ -1,3 +1,4 @@
+import { DateField } from './DateField';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { adminApi } from '../api/admin';
 import type { Route } from '../api/secretary.interface';
@@ -41,20 +42,27 @@ function Users({data,open}:{data:AdminView;open:Open}) {
   const rows = filterAccounts(data.accounts,search,role,status);
   return <>
     <div className="requests-filters">
-      <input type="search" aria-label="Поиск по ФИО или email" placeholder="ФИО или email" value={search} onChange={e => query(e.target.value)} />
-      <select aria-label="Роль" value={role} onChange={e => select(e.target.value)}>
-        <option value="">Все роли</option>
-        {Object.entries(roles).map(([k,v]) => <option key={k} value={k}>{v}</option>)}
-      </select>
-      <select aria-label="Статус доступа" value={status} onChange={e => filter(e.target.value)}>
-        <option value="">Все статусы</option><option value="active">Активные</option><option value="blocked">Заблокированные</option>
-      </select>
+      <label className="form-row">Поиск по ФИО или email
+        <input type="search" placeholder="ФИО или email" value={search} onChange={e => query(e.target.value)} />
+      </label>
+      <label className="form-row">Роль
+        <select value={role} onChange={e => select(e.target.value)}>
+          <option value="">Все роли</option>
+          {Object.entries(roles).map(([k,v]) => <option key={k} value={k}>{v}</option>)}
+        </select>
+      </label>
+      <label className="form-row">Статус доступа
+        <select value={status} onChange={e => filter(e.target.value)}>
+          <option value="">Все статусы</option><option value="active">Активные</option><option value="blocked">Заблокированные</option>
+        </select>
+      </label>
       <button className="new-request-button" onClick={() => open({kind:'create',name:'',email:'',role:'author'})}>Добавить пользователя</button>
+      {(search || role || status) && <button className="back-button" onClick={()=>{query('');select('');filter('');}}>Сбросить</button>}
     </div>
     <Table title="Пользователи" key={JSON.stringify([search,role,status])} rows={rows}
       columns={['ФИО и email','Роль','Статус','Последний вход','Доступ']}
       cells={a => [<><strong>{a.full_name}</strong><small>{a.email}</small></>,roles[a.role],
-        <span className={a.blocked?'critical':'role-badge'}>{a.blocked?'Заблокирован':'Активен'}</span>,
+        <span className={a.blocked?'status-badge tone-error':'status-badge tone-success'}>{a.blocked?'Заблокирован':'Активен'}</span>,
         a.lastLogin ? new Date(a.lastLogin).toLocaleString('ru') : 'Не входил',
         <button className="back-button" aria-label={'Изменить доступ · '+a.email}
           onClick={() => open({kind:'access',id:a.id,role:a.role,blocked:a.blocked})}>Изменить</button>]} />
@@ -91,9 +99,11 @@ function Catalog({data,open}:{data:AdminView;open:Open}) {
   const fixed = group==='clause' || group==='template';
   return <>
     <div className="requests-filters">
-      <select aria-label="Справочник" value={group} onChange={e=>select(e.target.value as Kind)}>
-        {Object.entries(kinds).map(([key,title])=><option key={key} value={key}>{title}</option>)}
-      </select>
+      <label className="form-row">Справочник
+        <select value={group} onChange={e=>select(e.target.value as Kind)}>
+          {Object.entries(kinds).map(([key,title])=><option key={key} value={key}>{title}</option>)}
+        </select>
+      </label>
       {!fixed && <button className="new-request-button" onClick={()=>open({kind:'entry',group,value:{text:'',active:true}})}>Добавить запись</button>}
     </div>
     <Table title={kinds[group]} key={group} rows={data.entries.filter(e=>e.kind===group)} columns={['Значение','Версии','Состояние','Запись']}
@@ -108,7 +118,8 @@ function Catalog({data,open}:{data:AdminView;open:Open}) {
 }
 
 function Journal({data,download}:{data:AdminView;download:(f:Filters,format:'csv'|'xlsx')=>void}) {
-  const [f,set] = useState<Filters>({from:'',until:'',actor:'',action:'',object:''});
+  const empty = {from:'',until:'',actor:'',action:'',object:''};
+  const [f,set] = useState<Filters>(empty);
   const errors = period(f.from,f.until);
   const from = useFieldError(errors.from);
   const until = useFieldError(errors.until);
@@ -118,10 +129,9 @@ function Journal({data,download}:{data:AdminView;download:(f:Filters,format:'csv
     <div className="admin-fields">
       {(['from','until'] as const).map(key=>{
         const field = key==='from'?from:until;
-        return <label key={key} className="form-row">{key==='from'?'С даты':'По дату'}
-          <input type="date" {...field.props} {...field.dateInput} value={f[key]}
-            min={key==='until'?f.from:undefined} max={key==='from'?f.until:undefined}
-            onChange={e=>set({...f,[key]:e.target.value})} />{field.hint}</label>;
+        return <DateField key={key} field={field} label={key==='from'?'С даты':'По дату'}
+          value={f[key]} min={key==='until'?f.from:undefined} max={key==='from'?f.until:undefined}
+          onChange={v => set({...f,[key]:v})} />;
       })}
       <label className="form-row">Пользователь<select value={f.actor} onChange={e=>set({...f,actor:e.target.value})}>
         <option value="">Все пользователи</option>{data.accounts.map(a=><option key={a.id} value={a.id}>{a.full_name} · №{a.id}</option>)}
@@ -131,6 +141,7 @@ function Journal({data,download}:{data:AdminView;download:(f:Filters,format:'csv
       <label className="form-row">Объект<input type="search" placeholder="Заявка №…" value={f.object} onChange={e=>set({...f,object:e.target.value})} /></label>
     </div>
     <div className="sec-tabs"><small>Найдено {rows.length} · IP в демо условный</small>
+      {Object.values(f).some(Boolean) && <button className="back-button" onClick={()=>set(empty)}>Сбросить</button>}
       {(['csv','xlsx'] as const).map(format=><button key={format} className="save-draft-button" disabled={!rows.length}
         onClick={()=>{ if ([from.check(),until.check()].every(Boolean)) download(f,format); }}>Экспорт {format.toUpperCase()}</button>)}
     </div>
@@ -169,19 +180,17 @@ export default function AdminPage() {
   }
   function open(cmd?: Change) { fail(''); notify(''); edit(cmd); }
   return <>
-    <DashboardPage />
+    <DashboardPage busy={busy} items={sections.map(label => ({
+      label, active: section === label, action: () => { open(); select(label); },
+    }))} />
     <main className="requests-page secretary admin">
-      <div className="requests-header"><h1>Администрирование</h1>
+      <div className="requests-header"><h1>{section}</h1>
         <button className="save-draft-button" disabled={busy} onClick={load}>Обновить</button>
       </div>
       {busy && <p role="status">Обработка…</p>}
       {error && <div className="error" role="alert">{error}</div>}
       {notice && <p className="sec-notice" role="status">{notice}</p>}
       {data && <fieldset disabled={busy}>
-        <nav className="sec-tabs" aria-label="Администрирование">
-          {sections.map(s=><button key={s} className={'nav-button '+(section===s?'active':'')} aria-pressed={section===s}
-            onClick={()=>{open();select(s);}}>{s}</button>)}
-        </nav>
         {command && <AdminEditor initial={command} data={data} cancel={()=>open()} save={save} />}
         <section hidden={!!command} className="request-card">
           {section==='Пользователи' && <Users data={data} open={open} />}

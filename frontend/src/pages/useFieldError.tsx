@@ -1,33 +1,20 @@
-import { useId, useRef, useState, type FormEvent } from 'react';
+import { useId, useState } from 'react';
 
 export function useFieldError(problem: string) {
   const id = useId();
   const [touched, touch] = useState(false);
-  // A partially typed native date has an empty value, even in an optional field.
-  const date = useRef<HTMLInputElement>(null);
-  const [incomplete, setIncomplete] = useState(false);
-  const issue = incomplete && date.current ? 'Укажите дату полностью и проверьте день, месяц и год' : problem;
-  const message = touched && issue;
+  const message = touched && problem;
   return {
     props: {
-      onBlur: () => {
-        if (date.current) setIncomplete(date.current.validity.badInput);
-        touch(true);
-      },
+      onBlur: () => touch(true),
       'aria-invalid': !!message,
       'aria-describedby': message ? id : undefined,
     },
-    dateInput: {
-      ref: date,
-      onInput: (e: FormEvent<HTMLInputElement>) => setIncomplete(e.currentTarget.validity.badInput),
-    },
     hint: message && <small className="field-error" id={id} role="alert">{message}</small>,
     check(skip = false) {
-      const badInput = !!date.current?.validity.badInput;
-      setIncomplete(badInput);
-      if (skip && !badInput) return true;
+      if (skip) return true;
       touch(true);
-      return !badInput && !problem;
+      return !problem;
     },
   };
 }

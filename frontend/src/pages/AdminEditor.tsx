@@ -1,3 +1,4 @@
+import { DateField } from './DateField';
 import { useState } from 'react';
 import { type AdminView, type Change, type Profile, roles, kinds } from '../api/admin.interface';
 import { changeErrors } from '../api/adminRules';
@@ -83,10 +84,8 @@ export function AdminEditor({data,initial,save,cancel}: Props) {
             <option key={a.id} value={a.id}>{a.full_name} · №{a.id}</option>)}
         </select>{group.hint('substitute')}</label>
         {(p.absence==='Отпуск'||p.absence==='Командировка') && <>
-          <label className="form-row">Начало *<input type="date" required {...from.props} {...from.dateInput}
-            max={p.until||undefined} value={p.from} onChange={e=>update({from:e.target.value})} />{from.hint}</label>
-          <label className="form-row">Окончание включительно *<input type="date" required {...until.props} {...until.dateInput}
-            min={p.from||undefined} value={p.until} onChange={e=>update({until:e.target.value})} />{until.hint}</label>
+          <DateField label="Начало" required field={from} max={p.until} value={p.from} onChange={v=>update({from:v})} />
+          <DateField label="Окончание включительно" required field={until} min={p.from} value={p.until} onChange={v=>update({until:v})} />
         </>}
       </div>
       {substitute && unavailable(substitute,data.accounts.find(a=>a.id===substitute.id)!) &&

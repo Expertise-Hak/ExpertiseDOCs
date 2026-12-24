@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { currentCertificate } from '../api/authorRules';
 import { USE_MOCK } from '../api/client';
 import { downloadBlob } from '../api/download';
@@ -39,9 +39,9 @@ function FileList({ f, download }: { f: Form; download: (id: number, name: strin
     <h2>Документы</h2>
     {!files.length && <p>Вложения отсутствуют. Для начальных примеров без файлов приём заблокирован.</p>}
     {cert && <p>Справка v{cert.version} · {cert.signed_at ? 'Подписание отмечено: ' + cert.signed_by + ' ' + new Date(cert.signed_at).toLocaleString('ru') : 'Нет подписи'}</p>}
-    {files.map(file => <button className="back-button" key={file.id} onClick={() => download(file.id, file.name)}>
+    {!!files.length && <div className="document-list">{files.map(file => <button className="back-button" key={file.id} onClick={() => download(file.id, file.name)}>
       {file.label} · скачать {file.name}
-    </button>)}
+    </button>)}</div>}
   </section>;
 }
 
@@ -93,14 +93,16 @@ export function SecretaryPage() {
   const [retry, setRetry] = useState<number>();
   const rows = registry ? forms.filter(registered) : forms;
 
+  const pending = useRef(false);
   async function perform(task: () => Promise<void>) {
-    if (busy) return;
+    if (pending.current) return;
+    pending.current = true;
     setBusy(true);
     setError('');
     setNotice('');
     try { await task(); }
     catch (e) { setError((e as Error).message); window.scrollTo(0, 0); }
-    finally { setBusy(false); }
+    finally { pending.current = false; setBusy(false); }
   }
   function load(id?: number) {
     perform(async () => {
@@ -122,7 +124,7 @@ export function SecretaryPage() {
     window.scrollTo(0, 0);
   }
   function run(cmd: Command, confirmation?: string) {
-    if (!selected || (confirmation && !confirm(confirmation))) return;
+    if (pending.current || !selected || (confirmation && !confirm(confirmation))) return;
     perform(async () => {
       const result = await secretaryApi.execute(selected.id, selected.revision, cmd);
       if (result.status === 'rejected') {
@@ -137,11 +139,16 @@ export function SecretaryPage() {
     if (selected) perform(async () => downloadBlob(await secretaryApi.download(selected.id, id), name));
   }
   return <>
-    <DashboardPage />
+    <DashboardPage busy={busy} items={[false,true].map(value => ({
+      label: value ? 'Реестр ЭЗ и архив' : 'Заявки', active: registry === value,
+      action: () => { setRegistry(value); if (selected) load(); },
+    }))} />
     <main className="requests-page secretary">
       <div className="requests-header">
         <h1>{selected ? 'Заявка №' + selected.id : registry ? 'Реестр ЭЗ и архив' : 'Реестр заявок'}</h1>
         <div className="certificate-actions">
+          {!selected && registry && USE_MOCK && <button className="save-draft-button" disabled={busy || !rows.length}
+            onClick={() => perform(async () => downloadBlob(await secretaryApi.exportRegistry(), 'conclusions.csv'))}>Экспорт CSV</button>}
           {selected && <button className="back-button" disabled={busy} onClick={() => load()}>← К реестру</button>}
           <button className="save-draft-button" disabled={busy} onClick={() => load(selected?.id)}>Обновить</button>
         </div>
@@ -152,12 +159,6 @@ export function SecretaryPage() {
       {error && <div role="alert" className="error">{error} <button className="back-button" onClick={() => load(retry)}>Обновить данные</button></div>}
       <fieldset disabled={busy}>
         {!selected ? <>
-          <div className="sec-tabs">
-            {[false,true].map(value => <button key={String(value)} className={'nav-button ' + (registry === value ? 'active' : '')}
-              aria-pressed={registry === value} onClick={() => setRegistry(value)}>{value ? 'Реестр ЭЗ и архив' : 'Заявки'}</button>)}
-            {registry && USE_MOCK && <button className="save-draft-button" disabled={!rows.length}
-              onClick={() => perform(async () => downloadBlob(await secretaryApi.exportRegistry(), 'conclusions.csv'))}>Экспорт CSV</button>}
-          </div>
           {!busy && !error && !rows.length && <p className="empty-state">{registry ? 'Утверждённых ЭЗ пока нет' : 'Нет поступивших заявок'}</p>}
           <div className="requests-list">{rows.map(f => <button key={f.id} className="request-row" onClick={() => load(f.id)}>
             <span className="request-row-main">

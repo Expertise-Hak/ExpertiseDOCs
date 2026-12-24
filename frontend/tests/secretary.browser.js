@@ -47,6 +47,7 @@ export async function testSecretary() {
     originals:false, note:'Внутреннее замечание'});
   await inspect();
   check((await office.get(id)).office.checks.length === 1,'SEC-03');
+  await deny(() => act({kind:'accept',inspection:{marks:{},originals:true,note:''}}), /чек-лист/);
   await deny(() => act({kind:'return',reason:'',note:''}), /причину/);
   await act({kind:'return',reason:reasons[2],note:'Уточните редактора'});
   check(f.status === 'rejected','SEC-05');
@@ -68,9 +69,21 @@ export async function testSecretary() {
   await deny(() => act({kind:'accept'}), /чек-лист/);
   await act({kind:'check', marks:{word:true}, originals:true, note:'Частичная проверка'});
   await deny(() => act({kind:'accept'}), /чек-лист/);
-  await inspect();
-  const race = await Promise.allSettled([act({kind:'accept'}),act({kind:'accept'})]);
+  const partial = (await office.get(id)).office.checks.at(-1);
+  check(partial.originals && partial.marks.word && !partial.marks.scan && partial.note==='Частичная проверка','partial restored');
+  const inspection = {marks:Object.fromEntries(checks(f).map(([k])=>[k,true])),originals:false,note:'Проверено повторно'};
+  await deny(() => act({kind:'accept',inspection:{...inspection,note:null}}), /сохранить проверку/);
+  await deny(() => act({kind:'accept',inspection:{...inspection,marks:{...inspection.marks,word:false}}}), /чек-лист/);
+  const unchanged = await office.get(id);
+  check(unchanged.status==='submitted' && unchanged.revision===f.revision &&
+    unchanged.office.checks.at(-1).note===partial.note,'failed combined check leaves previous revision intact');
+  const race = await Promise.allSettled([act({kind:'accept',inspection}),act({kind:'accept',inspection})]);
+  const accepted = (await office.get(id)).office.checks.at(-1);
+  check(accepted.note===inspection.note && accepted.version===2 && !accepted.originals &&
+    accepted.by===3 && accepted.at && Object.values(accepted.marks).every(Boolean),'current checks persisted without paper');
+  check(f.history.at(-2).action.includes('Сохранена проверка') && f.history.at(-1).action.includes('Принята заявка'),'order of events');
   check(race.filter(x => x.status === 'fulfilled').length === 1 && f.status === 'accepted','SEC-04');
+  check(f.office.accepted.number===id && f.office.accepted.submitted===f.submitted_at,'submission identity');
   await deny(() => act({kind:'accept'}), /статусе/);
   await act({kind:'route',fieldId:2});
   check(f.office.route === 'Б','SEC-06 other');
@@ -172,6 +185,7 @@ export async function testSecretary() {
       ? Response.json([{status:'draft'},{status:'submitted'}]) : Response.json({detail:'Отказ'}, {status:403});
     check((await secretaryReal.list()).length === 1, 'real DTO draft exclusion');
     await deny(()=>secretaryReal.get(77), /Отказ/);
+    await deny(()=>secretaryReal.execute(id,1,{kind:'accept',inspection}), /Нет полного контракта/);
   } finally { window.fetch = savedFetch; }
   await logout();
   return { author:authorResult.checks, secretary:total, generationMs:edition.generationMs };

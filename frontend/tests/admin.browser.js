@@ -89,7 +89,7 @@ export async function testAdmin() {
   const p = d.profiles.find(x=>x.id===12);
   const day = localDay();
   const away = {...p,absence:'Отпуск',from:day,until:day,substitute:14};
-  await reject(profile({...away,from:'2025-02-29'}),/существующую/);
+  await reject(profile({...away,from:'2025-02-29'}),/Такой даты не существует/);
   await reject(profile({...away,from:'2028-03-01',until:'2028-02-29'}),/раньше/);
   await reject(profile({...away,substitute:12}),/другого/);
   await reject(profile({...p,fields:[999]}),/направления/);
@@ -146,7 +146,7 @@ export async function testAdmin() {
   check(d.audit.every(a=>a.ip && a.at && a.object && a.user && !a.notification && !a.approval),'metadata');
   const f = {...empty,actor:'4',from:day,until:day,action:'Блокировка',object:'Пользователь №11'};
   check(filterAudit(d.audit,f).length===1,'all filters');
-  await deny(()=>api.exportAudit({...empty,from:'2024-02-30'},'csv'),/существующую/);
+  await deny(()=>api.exportAudit({...empty,from:'2024-02-30'},'csv'),/Такой даты не существует/);
   const csv = await (await api.exportAudit(f,'csv')).text();
   check(csv.split('\r\n').length===2 && csv.includes('Блокировка'),'CSV subset');
   const all = await (await api.exportAudit(empty,'csv')).text();

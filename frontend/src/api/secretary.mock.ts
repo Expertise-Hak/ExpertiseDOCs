@@ -1,7 +1,7 @@
 import { templates } from './directory';
 import { dateError, emailError } from './validation';
 import type { Form, User } from '../types';
-import type { Command, SecretaryApi } from './secretary.interface';
+import type { CheckInput, Command, SecretaryApi } from './secretary.interface';
 import { currentCertificate, draftOf, checkFile, memoError, memoStages, workingDays } from './authorRules';
 import { mockUser } from './auth';
 import { ApiError } from './client';
@@ -85,16 +85,22 @@ function apply(f: Form, cmd: Command, { user, now, attach, prepared, forms }: Mu
   const o = f.office ??= {};
   const name = user.full_name ?? user.email;
   const external = last(o.external);
+  function recordInspection(input: CheckInput) {
+    if (!input?.marks || typeof input.originals !== 'boolean' || typeof input.note !== 'string')
+      throw Error('Не удалось сохранить проверку. Проверьте отметки и замечание.');
+    const marks = Object.fromEntries(checks(f).map(([key]) => [key, input.marks[key] === true]));
+    (o.checks ??= []).push({ version: f.version!, marks, originals: input.originals,
+      note: input.note.trim(), at: now, by: user.id });
+  }
   switch (cmd.kind) {
     case 'check': {
       allowed(f, 'submitted', 'values_check');
-      const marks = Object.fromEntries(checks(f).map(([key]) => [key, cmd.marks[key] === true]));
-      (o.checks ??= []).push({ version: f.version!, marks, originals: cmd.originals,
-        note: cmd.note.trim(), at: now, by: user.id });
+      recordInspection(cmd);
       return 'Сохранена проверка комплекта v' + f.version;
     }
     case 'accept': {
       allowed(f, 'submitted', 'values_check');
+      if (cmd.inspection !== undefined) recordInspection(cmd.inspection);
       const issue = acceptanceError(f);
       if (issue) throw Error(issue);
       o.accepted = { at: now, number: f.id, submitted: f.submitted_at! };
@@ -254,6 +260,11 @@ export const secretaryMock: SecretaryApi = {
       f.updated_at = now;
       const comment = cmd.kind === 'return' ? f.returns?.[0].reason :
         cmd.kind === 'memo' ? cmd.memo.comment : cmd.kind === 'external' ? cmd.reason.trim() : undefined;
+      if (cmd.kind === 'accept' && cmd.inspection) {
+        const saved = 'Сохранена проверка комплекта v' + f.version;
+        (f.history ??= []).push({ actor_id: user.id, action: saved, created_at: now });
+        state.audit.push({ actor: user.id, action: saved, at: now, form: id });
+      }
       (f.history ??= []).push({ actor_id: user.id, action, comment, created_at: now });
       // The address and reason belong to the case. The audit references the original notice.
       const notification = cmd.kind === 'external'

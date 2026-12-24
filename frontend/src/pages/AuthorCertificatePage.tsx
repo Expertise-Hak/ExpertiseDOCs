@@ -114,14 +114,14 @@ export function AuthorCertificatePage({ onBack, onEdit }: { onBack: () => void; 
     finally { setBusy(false); }
   }
   useEffect(() => { load(); }, []);
-  return <div className="certificate-page">
-    <div className="requests-header">
+  return <main className="certificate-page">
+    <div className="wizard-header">
       <button className="back-button" onClick={onBack}>← Назад</button>
       <h1>Авторская справка</h1>
     </div>
     <div className="certificate-card">
       <h2>Выберите черновик или возвращённую заявку</h2>
-      {error && <div role="alert">{error} <button className="back-button" onClick={() => load()}>Повторить</button></div>}
+      {error && <div className="error" role="alert">{error} <button className="back-button" onClick={() => load()}>Повторить</button></div>}
       {busy && !selected && <p>Загрузка…</p>}
       {!busy && !error && !forms.length && <p>Нет доступных заявок. Сначала сохраните черновик.</p>}
       {!!forms.length && <select aria-label="Заявка" value={selected?.id ?? ''} disabled={busy}
@@ -132,5 +132,5 @@ export function AuthorCertificatePage({ onBack, onEdit }: { onBack: () => void; 
       {selected && <button className="save-draft-button" disabled={busy} onClick={() => onEdit(selected.id)}>Продолжить в мастере заявки</button>}
     </div>
     {selected && <CertificatePanel key={selected.id} form={selected} onChange={setSelected} busy={busy} setBusy={setBusy} />}
-  </div>;
+  </main>;
 }
