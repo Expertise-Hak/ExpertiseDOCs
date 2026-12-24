@@ -1,3 +1,5 @@
+BEGIN;
+
 CREATE TABLE fields (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     code VARCHAR(100) UNIQUE NOT NULL,
@@ -29,13 +31,30 @@ CREATE TABLE review_options (
     sort_order INT NOT NULL DEFAULT 0
 );
 
-ALTER TABLE experts
-ADD COLUMN user_id BIGINT UNIQUE REFERENCES users(id);
-ADD COLUMN fields_id BIGINT[] REFERENCES fields(id);
-DROP TYPE fields;
+-- Convert legacy text directions into the reference catalog.
+WITH legacy_names AS (
+    SELECT field AS name FROM forms WHERE field IS NOT NULL
+    UNION
+    SELECT name FROM experts CROSS JOIN LATERAL unnest(fields) AS entry(name)
+    WHERE name IS NOT NULL
+)
+INSERT INTO fields (code, name)
+SELECT 'legacy-' || row_number() OVER (ORDER BY name COLLATE "C"), name
+FROM legacy_names;
 
+ALTER TABLE experts RENAME COLUMN fields TO legacy_fields;
 ALTER TABLE experts
-ALTER COLUMN fields BIGINT[] REFERENCES fields(id);
+    ALTER COLUMN legacy_fields DROP NOT NULL,
+    ADD COLUMN user_id BIGINT UNIQUE REFERENCES users(id) ON DELETE RESTRICT,
+    ADD COLUMN fields BIGINT[] NOT NULL DEFAULT '{}';
+
+UPDATE experts
+SET fields = ARRAY(
+    SELECT fields.id
+    FROM unnest(experts.legacy_fields) WITH ORDINALITY AS entry(name, position)
+    JOIN fields USING (name)
+    ORDER BY entry.position
+);
 
 ALTER TYPE form_status ADD VALUE IF NOT EXISTS 'values_check';
 ALTER TYPE form_status ADD VALUE IF NOT EXISTS 'accepted';
@@ -47,15 +66,31 @@ ADD COLUMN created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 ADD COLUMN updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 ADD COLUMN submitted_at TIMESTAMPTZ,
 ADD COLUMN is_critical BOOLEAN NOT NULL DEFAULT FALSE,
-ADD COLUMN critical_since TIMESTAMPTZ;
+ADD COLUMN critical_since TIMESTAMPTZ,
+ADD COLUMN language VARCHAR(50) NOT NULL DEFAULT 'ru',
+ADD COLUMN direction VARCHAR(255),
+ADD COLUMN field_id BIGINT REFERENCES fields(id) ON DELETE RESTRICT;
+
+UPDATE forms SET field_id = fields.id FROM fields WHERE fields.name = forms.field;
+UPDATE forms
+SET coauthors_id = COALESCE(coauthors_id, '{}'), files_id = COALESCE(files_id, '{}')
+WHERE coauthors_id IS NULL OR files_id IS NULL;
 
 ALTER TABLE forms
-ALTER COLUMN field_id BIGINT REFERENCES fields(id);
+ALTER COLUMN coauthors_id SET NOT NULL,
+ALTER COLUMN files_id SET NOT NULL;
+
+-- Legacy file metadata has no owner or path to backfill.
+ALTER TABLE files
+    ALTER COLUMN size TYPE BIGINT,
+    ADD COLUMN storage_path TEXT,
+    ADD COLUMN uploaded_by BIGINT REFERENCES users(id);
 
 ALTER TABLE forms
 ADD CONSTRAINT form_complete
 CHECK (
-    status NOT IN (
+    -- New enum values cannot be used as enum constants until commit.
+    status::text NOT IN (
         'submitted',
         'values_check',
         'accepted',
@@ -92,12 +127,11 @@ CREATE TYPE review_status AS ENUM ('draft', 'submitted', 'withdrawn');
 CREATE TABLE expert_reviews (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     assignment_id BIGINT NOT NULL UNIQUE REFERENCES form_assignments(id) ON DELETE RESTRICT,
-    checkbox 
     reason TEXT,
     status review_status NOT NULL DEFAULT 'draft',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    submitted_at TIMESTAMPTZ,
+    submitted_at TIMESTAMPTZ
 );
 
 CREATE TABLE expert_review_options (
@@ -111,7 +145,7 @@ CREATE TABLE form_returns (
     form_id BIGINT NOT NULL REFERENCES forms(id) ON DELETE RESTRICT,
     secretary_id BIGINT NOT NULL REFERENCES users(id),
     reason_id BIGINT REFERENCES return_reasons(id),
-    comment TEXT NOT NULL,
+    reason TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     resolved_at TIMESTAMPTZ
 );
@@ -135,7 +169,9 @@ CREATE TABLE final_conclusions (
 
 CREATE TABLE committee (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    experts_id BIGINT[] NOT NULL REFERENCES experts(id),
+    experts_id BIGINT[] NOT NULL,
     chairman_id BIGINT NOT NULL REFERENCES users(id),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+COMMIT;

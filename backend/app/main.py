@@ -692,7 +692,7 @@ def download_file(file_id: int, db: Session = Depends(get_db), user: User = Depe
                 FormAssignment.expert_id == expert_id, FormAssignment.status == AssignmentStatus.ACTIVE,).first() is not None
     if not allowed:
         raise HTTPException(403, "Нет доступа к файлу")
-    if not Path(stored_file.storage_path).is_file():
+    if not stored_file.storage_path or not Path(stored_file.storage_path).is_file():
         raise HTTPException(404, "Файл отсутствует в хранилище")
     return FileResponse(stored_file.storage_path, filename=stored_file.name)
 

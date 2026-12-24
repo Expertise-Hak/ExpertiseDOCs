@@ -126,8 +126,8 @@ class StoredFile(Base):
     type = Column(Enum(FileType, name='file_type', values_callable=lambda enum_cls: [e.value for e in enum_cls]), nullable=False)
     size = Column(BigInteger, nullable=False)
     checksum = Column(String(64), nullable=False)
-    storage_path = Column(Text, nullable=False)
-    uploaded_by = Column(BigInteger, ForeignKey('users.id'), nullable=False)
+    storage_path = Column(Text)
+    uploaded_by = Column(BigInteger, ForeignKey('users.id'))
 
 
 class Form(Base):
