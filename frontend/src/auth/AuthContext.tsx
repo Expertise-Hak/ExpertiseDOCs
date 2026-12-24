@@ -1,13 +1,14 @@
 import { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import type { ReactNode } from 'react';
-import { login as apiLogin, fetchMe, logout as apiLogout } from '../api/auth';
-import { getToken, setToken, setUnauthorizedHandler } from '../api/client';
+import { demoSignIn, login as apiLogin, fetchMe, logout as apiLogout } from '../api/auth';
+import { USE_MOCK, getToken, setToken, setUnauthorizedHandler } from '../api/client';
 import type { User } from '../types';
 
 interface AuthState {
   user: User | null;
   loading: boolean;
   signIn: (email: string, password: string) => Promise<void>;
+  signInDemo: (email: string) => Promise<void>;
   signOut: () => Promise<void>;
 }
 
@@ -18,24 +19,55 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    setUnauthorizedHandler(() => setUser(null));
+    return setUnauthorizedHandler(() => setUser(null));
   }, []);
 
-useEffect(() => {
-  if (!getToken()) {
-    setLoading(false);
-    return;
-  }
-  fetchMe()
-    .then(setUser)
-    .catch(() => setToken(null))
-    .finally(() => setLoading(false));
-}, []);
+  useEffect(() => {
+    if (!getToken()) {
+      setLoading(false);
+      return;
+    }
+    let active = true;
+    fetchMe()
+      .then(me => { if (active) setUser(me); })
+      .catch(() => { if (active) setToken(null); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!USE_MOCK || !user) return;
+    let active = true;
+    const token = getToken();
+    const refresh = () => {
+      if (!active || getToken() !== token) return;
+      fetchMe().then(me => {
+        if (active && getToken() === token && me.role !== user.role) setUser(me);
+      }).catch(() => {
+        if (active && getToken() === token) { setToken(null); setUser(null); }
+      });
+    };
+    const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('demo-access') : null;
+    channel?.addEventListener('message', refresh);
+    window.addEventListener('demo-access', refresh);
+    if (!channel) window.addEventListener('focus', refresh);
+    return () => {
+      active = false;
+      channel?.close();
+      window.removeEventListener('demo-access', refresh);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [user]);
 
   const signIn = useCallback(async (email: string, password: string) => {
     await apiLogin(email, password);
     const me = await fetchMe();
     setUser(me);
+  }, []);
+
+  const signInDemo = useCallback(async (email: string) => {
+    await demoSignIn(email);
+    setUser(await fetchMe());
   }, []);
 
   const signOut = useCallback(async () => {
@@ -47,7 +79,7 @@ useEffect(() => {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, loading, signIn, signOut }}>
+    <AuthContext.Provider value={{ user, loading, signIn, signInDemo, signOut }}>
       {children}
     </AuthContext.Provider>
   );

@@ -1,13 +1,15 @@
 const API_BASE = '';
+export const USE_MOCK = true;
+const session = () => USE_MOCK ? sessionStorage : localStorage;
 const TOKEN_KEY = 'expertise_token';
 
 export function getToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+  return session().getItem(TOKEN_KEY);
 }
 
 export function setToken(token: string | null) {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+  if (token) session().setItem(TOKEN_KEY, token);
+  else session().removeItem(TOKEN_KEY);
 }
 
 export class ApiError extends Error {
@@ -24,6 +26,13 @@ export class ApiError extends Error {
 let onUnauthorized: (() => void) | null = null;
 export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;
+  return () => { if (onUnauthorized === fn) onUnauthorized = null; };
+}
+
+export function expireSession(): never {
+  setToken(null);
+  onUnauthorized?.();
+  throw new ApiError(401, 'UNAUTHORIZED', 'Сессия истекла, войдите заново');
 }
 
 export async function apiRequest<T>(
@@ -32,7 +41,7 @@ export async function apiRequest<T>(
 ): Promise<T> {
   const token = getToken();
   const headers = new Headers(options.headers);
-  headers.set('Accept', 'application/json');
+  if (!headers.has('Accept')) headers.set('Accept', 'application/json');
 
   // Не ставим Content-Type для FormData — браузер сам поставит multipart/form-data
   if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
@@ -47,13 +56,10 @@ export async function apiRequest<T>(
     throw new ApiError(0, 'NETWORK_ERROR', 'Нет связи с сервером');
   }
 
-  if (response.status === 401) {
-    setToken(null);
-    onUnauthorized?.();
-    throw new ApiError(401, 'UNAUTHORIZED', 'Сессия истекла, войдите заново');
-  }
+  if (response.status === 401) expireSession();
+  if (response.ok && headers.get('Accept') === 'application/octet-stream') return await response.blob() as T;
 
-  let payload: any = null;
+  let payload: unknown = null;
   if (response.status !== 204) {
     try {
       payload = await response.json();
@@ -63,12 +69,12 @@ export async function apiRequest<T>(
   }
 
   if (!response.ok) {
-    const code = payload?.error ?? payload?.detail ?? 'HTTP_ERROR';
-    const message =
-      typeof payload?.detail === 'string'
-        ? payload.detail
-        : payload?.message ?? `Ошибка ${response.status}`;
-    throw new ApiError(response.status, code, message);
+    const body = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {};
+    const detail = body.detail;
+    const nested = detail && typeof detail === 'object' && 'message' in detail ? detail.message : undefined;
+    const message = [detail, nested, body.message].find((v): v is string => typeof v === 'string');
+    const code = typeof body.error === 'string' ? body.error : typeof detail === 'string' ? detail : 'HTTP_ERROR';
+    throw new ApiError(response.status, code, message ?? 'Ошибка ' + response.status);
   }
 
   return payload as T;

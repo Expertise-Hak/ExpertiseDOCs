@@ -1,381 +1,306 @@
+import { dateError, emailError } from '../api/validation';
+import { useFieldError, useFieldGroup } from './useFieldError';
 import { useEffect, useState } from 'react';
-import { createForm, updateForm, submitForm, uploadFile, getForm, getReturns } from '../api/forms';
-import { MOCK_FIELDS, MOCK_MATERIAL_TYPES, MOCK_LANGUAGES } from '../api/mock';
-import type { WizardData, Coauthor, FileType, FormReturn } from '../types';
+import { listFields, createForm, updateForm, submitForm, uploadFile, getAuthorCard } from '../api/forms';
+import { AFFILIATION_EN, allStudents, authorIssues, detailsError, disclosureError, earliestDisclosure, draftOf, editable, initials, materialTypes,
+  packageError, submissionError, workingDays, currentCertificate } from '../api/authorRules';
+import { USE_MOCK } from '../api/client';
+import { useAuth } from '../auth/AuthContext';
+import { CertificatePanel } from './AuthorCertificatePage';
+import type { WizardData, Coauthor, Field, Form, FormReturn } from '../types';
 
-const STEPS = ['Данные', 'Файлы', 'Проверка', 'Отправка'];
-
-const EMPTY: WizardData = {
-  type: '',
-  coauthors: [],
-  editor: '',
-  publication_place: '',
-  publication_date: '',
-  language: 'ru',
-  field: '',
-  direction: '',
-  title: '',
-  printed_sheets: '',
-  files: [],
-  author_certificate_uploaded: false,
-  abstract_uploaded: false,
-};
+const STEPS = ['Данные', 'Файлы и справка', 'Проверка', 'Отправка'];
 
 interface Props {
-  formId?: number | null;
-  onDone: () => void;
+  formId: number | null;
+  onDone: (id: number) => void;
   onCancel: () => void;
+  onSaved: (id: number) => void;
 }
 
-export function RequestWizardPage({ formId = null, onDone, onCancel }: Props) {
+export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) {
+  const { user } = useAuth();
   const [step, setStep] = useState(0);
-  const [data, setData] = useState<WizardData>(EMPTY);
-  const [currentFormId, setCurrentFormId] = useState<number | null>(formId);
+  const [data, setData] = useState<WizardData>(draftOf());
+  const [form, setForm] = useState<Form>();
+  const [fields, setFields] = useState<Field[]>([]);
   const [returns, setReturns] = useState<FormReturn[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [initialLoading, setInitialLoading] = useState(!!formId);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [retry, setRetry] = useState(0);
+  const [confirmed, setConfirmed] = useState(false);
+  const [notice, setNotice] = useState('');
 
   useEffect(() => {
-    if (!formId) return;
-    setInitialLoading(true);
-    Promise.all([getForm(formId), getReturns(formId)])
-      .then(([form, formReturns]) => {
-        setData({
-          type: form.type ?? '',
-          coauthors: form.coauthors ?? [],
-          editor: '',
-          publication_place: form.publication_place ?? '',
-          publication_date: form.publication_date ?? '',
-          language: form.language ?? 'ru',
-          field: form.field_name ?? '',
-          direction: form.direction ?? '',
-          title: form.field_name ?? '',
-          printed_sheets: '1.0',
-          files: form.files.map((f) => ({ id: f.id, name: f.name, type: f.type, size: f.size })),
-          author_certificate_uploaded: form.files.some((f) => f.type === 'material'),
-          abstract_uploaded: form.files.some((f) => f.type === 'research' || f.type === 'theses'),
-        });
-        setReturns(formReturns);
-      })
-      .catch((e) => setError(e.message))
-      .finally(() => setInitialLoading(false));
-  }, [formId]);
+    let active = true;
+    setLoading(true);
+    setError('');
+    Promise.all([listFields(), formId ? getAuthorCard(formId) : undefined])
+      .then(([options, item]) => {
+        if (!active) return;
+        if (item && !editable(item)) throw Error('Эту заявку уже нельзя редактировать');
+        setFields(options);
+        setForm(item);
+        setReturns(item?.returns ?? []);
+        setData(item ? draftOf(item) : { ...draftOf(), student: user?.email === 'student@example.com' });
+      }).catch(e => { if (active) setError(e.message); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [formId, retry, user]);
 
   function set<K extends keyof WizardData>(key: K, value: WizardData[K]) {
-    setData((d) => ({ ...d, [key]: value }));
+    setData(prev => ({ ...prev, [key]: value }));
+    setError('');
+    setNotice('');
   }
-
-  function addCoauthor() {
-    set('coauthors', [...data.coauthors, { full_name: '', organization: '', work_position: '' }]);
+  function updateCoauthor(index: number, patch: Partial<Coauthor>) {
+    set('coauthors', data.coauthors.map((c, i) => index === i ? { ...c, ...patch } : c));
   }
-
-  function updateCoauthor(i: number, key: keyof Coauthor, value: string) {
-    const next = data.coauthors.map((c, idx) => (idx === i ? { ...c, [key]: value } : c));
-    set('coauthors', next);
+  function move(next: number) {
+    setStep(next);
+    setError('');
+    setNotice('');
+    setConfirmed(false);
+    window.scrollTo(0, 0);
   }
-
-  function removeCoauthor(i: number) {
-    set('coauthors', data.coauthors.filter((_, idx) => idx !== i));
+  async function run(task: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try { await task(); }
+    catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
   }
-
-  async function handleFile(file: File, type: FileType) {
-    setError(null);
-    try {
-      const uploaded = await uploadFile(file, type);
-      set('files', [...data.files, { id: uploaded.id, name: uploaded.name, type: uploaded.type as FileType, size: uploaded.size }]);
-      if (type === 'research' || type === 'theses') set('abstract_uploaded', true);
-      if (type === 'material') set('author_certificate_uploaded', true);
-    } catch (e: any) {
-      setError(e.message);
-    }
+  // These author inputs have no draft fields on the main server yet.
+  function applyResponse(item: Form) {
+    if (USE_MOCK) { setForm(item); return; }
+    setForm({ ...item, student: data.student, supervisor: data.supervisor, contact: data.contact,
+      russian_title: data.russian_title, coauthors: data.coauthors });
   }
-
-  function validateStep1(): string | null {
-    if (!data.type) return 'Выберите вид материала';
-    if (!data.field) return 'Выберите направление';
-    if (!data.publication_place.trim()) return 'Укажите место публикации';
-    if (!data.publication_date) return 'Укажите дату публикации';
-    if (!data.title.trim()) return 'Укажите заголовок';
-    return null;
+  async function save() {
+    const saved = form ? await updateForm(form.id, data, form.revision) : await createForm(data);
+    applyResponse(saved);
+    if (USE_MOCK) setData(draftOf(saved));
+    onSaved(saved.id);
+    return saved;
   }
-
-  function validateStep2(): string | null {
-    if (data.files.length === 0) return 'Загрузите хотя бы один файл материала';
-    if (!data.author_certificate_uploaded) return 'Загрузите скан авторской справки';
-    if (data.language !== 'ru' && !data.abstract_uploaded) return 'Для иностранного материала нужен реферат или тезисы на русском языке';
-    return null;
+  const required = authorIssues(data);
+  if (data.field && !fields.some(f => f.name === data.field)) required.field = 'Выберите действующее направление';
+  const inputs = useFieldGroup(required);
+  const min = earliestDisclosure();
+  const tooSoon = 'До первого раскрытия должно оставаться не менее 15 рабочих дней';
+  const publication = useFieldError(dateError(data.publication_date) ||
+    (data.publication_date < min ? tooSoon : ''));
+  const disclosure = useFieldError(disclosureError(data) ||
+    (data.first_disclosure_date && data.first_disclosure_date < min ? tooSoon : ''));
+  const address = useFieldError(emailError(data.contact, !data.student));
+  function validFields(draft = false) {
+    return [publication.check(draft && !data.publication_date), disclosure.check(),
+      address.check(draft && !data.contact)].every(Boolean);
   }
-
-  function daysLeft(): number {
-    if (!data.publication_date) return 0;
-    const today = new Date();
-    const target = new Date(data.publication_date);
-    const diff = Math.ceil((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-    return Math.max(0, diff);
-  }
-
-  async function saveDraft() {
-    setError(null);
-    setLoading(true);
-    try {
-      const payload = {
-        type: data.type || null,
-        coauthors: data.coauthors,
-        publication_place: data.publication_place || null,
-        publication_date: data.publication_date || null,
-        language: data.language,
-        direction: data.direction || null,
-        field: data.field || null,
-        file_ids: data.files.map((f) => f.id),
-      };
-      if (currentFormId === null) {
-        const created = await createForm(payload);
-        setCurrentFormId(created.id);
-      } else {
-        await updateForm(currentFormId, payload);
-      }
-      onDone();
-    } catch (e: any) {
-      setError(e.message);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleSubmit() {
-    const err1 = validateStep1();
-    if (err1) { setError(err1); return; }
-    const err2 = validateStep2();
-    if (err2) { setError(err2); return; }
-    if (daysLeft() < 15) { setError('До даты публикации должно оставаться не менее 15 рабочих дней'); return; }
-
-    setError(null);
-    setLoading(true);
-    try {
-      const payload = {
-        type: data.type,
-        coauthors: data.coauthors,
-        publication_place: data.publication_place,
-        publication_date: data.publication_date,
-        language: data.language,
-        direction: data.direction || null,
-        field: data.field,
-        file_ids: data.files.map((f) => f.id),
-      };
-      let id = currentFormId;
-      if (id === null) {
-        const created = await createForm(payload);
-        id = created.id;
-      } else {
-        await updateForm(id, payload);
-      }
-      await submitForm(id);
-      onDone();
-    } catch (e: any) {
-      setError(e.message);
-    } finally {
-      setLoading(false);
-    }
-  }
-
   function next() {
-    setError(null);
-    if (step === 0) {
-      const err = validateStep1();
-      if (err) { setError(err); return; }
+    if (!step && ![validFields(), inputs.check()].every(Boolean)) {
+      requestAnimationFrame(() => document.querySelector<HTMLElement>('.wizard-page [aria-invalid=true]')?.focus());
+      return;
     }
-    if (step === 1) {
-      const err = validateStep2();
-      if (err) { setError(err); return; }
-    }
-    setStep((s) => Math.min(STEPS.length - 1, s + 1));
+    run(async () => {
+      if (step === 0) {
+        const problem = detailsError(data);
+        if (problem) throw Error(problem);
+        await save();
+      } else if (form) {
+        const problem = step === 1 ? packageError(form) : submissionError(form);
+        if (problem) throw Error(problem);
+        if (step === 3) {
+          const sent = await submitForm(form.id, form.revision, confirmed);
+          onDone(sent.id);
+          return;
+        }
+      }
+      move(step + 1);
+    });
   }
-
-  function prev() {
-    setError(null);
-    setStep((s) => Math.max(0, s - 1));
+  function attachment(kind: 'material' | 'abstract', label: string) {
+    if (!form) return null;
+    const existing = form.files.find(f => f.type === kind);
+    return <label className="form-row">
+      {label}
+      {existing && <span className="file-item">Загружен файл {existing.name} · выберите другой для замены</span>}
+      <input type="file" accept={kind === 'material' ? '.doc,.docx' : '.pdf,.jpg,.jpeg,.png'} onChange={e => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+        if (existing && kind === 'material' && currentCertificate(form) &&
+          !confirm('При замене материала потребуется новая справка. Продолжить?')) return;
+        run(async () => applyResponse(await uploadFile(form.id, file, kind, form.revision)));
+      }} />
+    </label>;
   }
+  if (loading) return <div className="loader">Загрузка заявки…</div>;
+  if (!fields.length || (formId && !form)) return <div className="wizard-page">
+    <p role="alert">{error || 'Нет доступных направлений'}</p>
+    <button className="back-button" onClick={() => setRetry(retry + 1)}>Повторить</button>
+    <button className="back-button" onClick={onCancel}>К списку</button>
+  </div>;
 
-  if (initialLoading) {
-    return <div className="loader">Загрузка заявки…</div>;
-  }
-
-  return (
-    <div className="wizard-page">
-      <div className="wizard-header">
-        <button className="back-button" onClick={onCancel}>← Назад к заявкам</button>
-        <h1>{currentFormId ? `Редактирование заявки №${currentFormId}` : 'Новая заявка'}</h1>
-      </div>
-
-      {returns.length > 0 && (
-        <div className="error-banner" role="alert">
-          <strong>Причина возврата:</strong>
-          <p>{returns[0].reason}</p>
-        </div>
-      )}
-
-      <div className="wizard-steps">
-        {STEPS.map((label, i) => (
-          <div key={i} className={`wizard-step ${i === step ? 'active' : ''} ${i < step ? 'done' : ''}`}>
-            <span className="wizard-step-number">{i + 1}</span>
-            <span className="wizard-step-label">{label}</span>
-          </div>
-        ))}
-      </div>
-
-      {error && <div className="error" role="alert">{error}</div>}
-
-      <div className="wizard-content">
-        {step === 0 && (
-          <div className="wizard-panel">
-            <div className="form-row">
-              <label>Вид материала *</label>
-              <select value={data.type} onChange={(e) => set('type', e.target.value)}>
-                <option value="">Выберите…</option>
-                {MOCK_MATERIAL_TYPES.map((m) => (
-                  <option key={m.code} value={m.code}>{m.name}</option>
-                ))}
-              </select>
-            </div>
-
-            <div className="form-row">
-              <label>Заголовок *</label>
-              <input value={data.title} onChange={(e) => set('title', e.target.value)} placeholder="Название материала" />
-            </div>
-
-            <div className="form-row">
-              <label>Направление *</label>
-              <select value={data.field} onChange={(e) => set('field', e.target.value)}>
-                <option value="">Выберите…</option>
-                {MOCK_FIELDS.map((f) => (
-                  <option key={f.id} value={f.name}>{f.name}</option>
-                ))}
-              </select>
-            </div>
-
-            <div className="form-row">
-              <label>Язык</label>
-              <select value={data.language} onChange={(e) => set('language', e.target.value)}>
-                {MOCK_LANGUAGES.map((l) => (
-                  <option key={l.code} value={l.code}>{l.name}</option>
-                ))}
-              </select>
-            </div>
-
-            <div className="form-row">
-              <label>Место публикации *</label>
-              <input value={data.publication_place} onChange={(e) => set('publication_place', e.target.value)} placeholder="Журнал, конференция, город" />
-            </div>
-
-            <div className="form-row">
-              <label>Дата раскрытия / публикации *</label>
-              <input type="date" value={data.publication_date} onChange={(e) => set('publication_date', e.target.value)} />
-            </div>
-
-            <div className="form-row">
-              <label>Печатные листы</label>
-              <input value={data.printed_sheets} onChange={(e) => set('printed_sheets', e.target.value)} placeholder="Например, 1.5" />
-            </div>
-
-            <div className="form-row">
-              <label>Редактор (если есть)</label>
-              <input value={data.editor} onChange={(e) => set('editor', e.target.value)} placeholder="ФИО редактора" />
-            </div>
-
-            <div className="form-row">
-              <label>Соавторы</label>
-              {data.coauthors.map((c, i) => (
-                <div key={i} className="coauthor-row">
-                  <input value={c.full_name} onChange={(e) => updateCoauthor(i, 'full_name', e.target.value)} placeholder="ФИО" />
-                  <input value={c.organization} onChange={(e) => updateCoauthor(i, 'organization', e.target.value)} placeholder="Организация" />
-                  <input value={c.work_position} onChange={(e) => updateCoauthor(i, 'work_position', e.target.value)} placeholder="Должность" />
-                  <button type="button" className="remove-button" onClick={() => removeCoauthor(i)}>×</button>
-                </div>
-              ))}
-              <button type="button" className="add-button" onClick={addCoauthor}>+ Добавить соавтора</button>
-            </div>
-          </div>
-        )}
-
-        {step === 1 && (
-          <div className="wizard-panel">
-            <div className="form-row">
-              <label>Файл материала *</label>
-              <input type="file" onChange={(e) => e.target.files?.[0] && handleFile(e.target.files[0], 'material')} />
-              {data.files.filter((f) => f.type === 'material').map((f) => (
-                <div key={f.id} className="file-item">✓ {f.name} ({Math.round(f.size / 1024)} КБ)</div>
-              ))}
-            </div>
-
-            <div className="form-row">
-              <label>Скан авторской справки *</label>
-              <input type="file" onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) handleFile(file, 'material');
-              }} />
-              {data.author_certificate_uploaded && <div className="file-item">✓ Справка загружена</div>}
-            </div>
-
-            {data.language !== 'ru' && (
-              <div className="form-row">
-                <label>Реферат или тезисы на русском языке *</label>
-                <input type="file" onChange={(e) => e.target.files?.[0] && handleFile(e.target.files[0], 'research')} />
-                {data.abstract_uploaded && <div className="file-item">✓ Реферат загружен</div>}
-              </div>
-            )}
-          </div>
-        )}
-
-        {step === 2 && (
-          <div className="wizard-panel">
-            <h2>Проверка данных</h2>
-            <div className="summary">
-              <p><strong>Вид:</strong> {MOCK_MATERIAL_TYPES.find((m) => m.code === data.type)?.name ?? '—'}</p>
-              <p><strong>Заголовок:</strong> {data.title || '—'}</p>
-              <p><strong>Направление:</strong> {data.field || '—'}</p>
-              <p><strong>Язык:</strong> {data.language === 'ru' ? 'Русский' : 'Английский'}</p>
-              <p><strong>Место:</strong> {data.publication_place || '—'}</p>
-              <p><strong>Дата:</strong> {data.publication_date || '—'}</p>
-              <p><strong>Соавторов:</strong> {data.coauthors.length}</p>
-              <p><strong>Файлов:</strong> {data.files.length}</p>
-              {daysLeft() < 15 && (
-                <p className="critical">⚠️ До даты публикации менее 15 рабочих дней — отправка будет заблокирована</p>
-              )}
-            </div>
-          </div>
-        )}
-
-        {step === 3 && (
-          <div className="wizard-panel">
-            <h2>Отправка</h2>
-            <p>Проверьте данные и подтвердите отправку.</p>
-            <div className="summary">
-              <p><strong>Заголовок:</strong> {data.title}</p>
-              <p><strong>Направление:</strong> {data.field}</p>
-              <p><strong>Файлов:</strong> {data.files.length}</p>
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className="wizard-footer">
-        {step > 0 && (
-          <button className="back-button" onClick={prev} disabled={loading}>← Назад</button>
-        )}
-        <div className="spacer" />
-        {step < STEPS.length - 1 && (
-          <button className="new-request-button" onClick={next} disabled={loading}>Далее →</button>
-        )}
-        {step === STEPS.length - 1 && (
-          <button className="new-request-button" onClick={handleSubmit} disabled={loading}>
-            {loading ? 'Отправляем…' : 'Отправить заявку'}
-          </button>
-        )}
-        <button className="save-draft-button" onClick={saveDraft} disabled={loading}>
-          Сохранить черновик
-        </button>
-      </div>
+  const date = data.first_disclosure_date || data.publication_date;
+  const days = workingDays(date);
+  const author = user?.full_name ?? user?.email ?? '';
+  const foreign = data.language !== 'ru';
+  return <div className="wizard-page">
+    <div className="wizard-header">
+      <button className="back-button" disabled={busy} onClick={onCancel}>← Назад к заявкам</button>
+      <h1>{form ? 'Редактирование заявки №' + form.id : 'Новая заявка'}</h1>
     </div>
-  );
+    {form?.status === 'rejected' && returns.length > 0 && <div className="error-banner">
+      <strong>Причина возврата</strong><p>{returns[0].reason}</p>
+    </div>}
+    {data.original_id && <p>Повторная экспертиза по заявке №{data.original_id}. Приложите новый комплект.</p>}
+    <div className="wizard-steps">
+      {STEPS.map((label, i) => <div key={label} aria-current={i === step ? 'step' : undefined} className={'wizard-step ' + (i === step ? 'active' : i < step ? 'done' : '')}>
+        <span className="wizard-step-number">{i + 1}</span><span>{label}</span>
+      </div>)}
+    </div>
+    {!USE_MOCK && <p className="hint-text">Контакт, сведения об обучающихся и перевод названия не сохраняются сервером в черновике. При повторном открытии проверьте эти поля.</p>}
+    <fieldset disabled={busy} className="wizard-content">
+      {step === 0 && <div className="wizard-panel">
+        <h2>Сведения о материале</h2>
+        {!!data.original_id && <label className="form-row">Существенные изменения *
+          <textarea required {...inputs.props('changes')} value={data.changes} onChange={e => set('changes', e.target.value)} />
+          {inputs.hint('changes')}
+        </label>}
+        <div className="author-grid">
+          <label className="form-row">Вид материала *
+            <select required {...inputs.props('type')} value={data.type} onChange={e => set('type', e.target.value)}>
+              <option value="">Выберите…</option>
+              {materialTypes.map(m => <option key={m.code} value={m.code}>{m.name}</option>)}
+            </select>
+            {inputs.hint('type')}
+          </label>
+          <label className="form-row">Язык *
+            <select required {...inputs.props('language')} value={data.language} onChange={e => set('language', e.target.value)}>
+              <option value="ru">Русский</option><option value="en">Английский</option>
+              <option value="other">Другой иностранный</option>
+            </select>
+            {inputs.hint('language')}
+          </label>
+        </div>
+        <label className="form-row">Заголовок на языке материала *
+          <input required {...inputs.props('title')} value={data.title} maxLength={1000} onChange={e => set('title', e.target.value)} placeholder="Название материала" />
+          {inputs.hint('title')}
+        </label>
+        {foreign && <label className="form-row">Перевод названия на русский язык *
+          <input required {...inputs.props('russian_title')} value={data.russian_title} maxLength={1000} onChange={e => set('russian_title', e.target.value)} />
+          {inputs.hint('russian_title')}
+        </label>}
+        <div className="author-grid">
+          <label className="form-row">Направление *
+            <select required {...inputs.props('field')} value={data.field} onChange={e => set('field', e.target.value)}>
+              <option value="">Выберите…</option>
+              {fields.map(f => <option key={f.id}>{f.name}</option>)}
+            </select>
+            {inputs.hint('field')}
+          </label>
+          <label className="form-row">Печатные листы *
+            <input required {...inputs.props('print_sheets')} inputMode="decimal" value={data.print_sheets} onChange={e => set('print_sheets', e.target.value.replace(',', '.'))} placeholder="Например, 1.5" />
+            {inputs.hint('print_sheets')}
+          </label>
+        </div>
+        <label className="form-row">Место публикации *
+          <input required {...inputs.props('publication_place')} maxLength={500} value={data.publication_place} onChange={e => set('publication_place', e.target.value)} placeholder="Журнал, конференция, город" />
+          {inputs.hint('publication_place')}
+        </label>
+        <div className="author-grid">
+          <label className="form-row">Дата публикации *
+            <input type="date" required min={min} {...publication.props} {...publication.dateInput} value={data.publication_date} onChange={e => set('publication_date', e.target.value)} />
+            {publication.hint}
+          </label>
+          <label className="form-row">Первое раскрытие, если раньше
+            <input type="date" min={min} max={data.publication_date || undefined} {...disclosure.props} {...disclosure.dateInput} value={data.first_disclosure_date} onChange={e => set('first_disclosure_date', e.target.value)} />
+            {disclosure.hint}
+          </label>
+        </div>
+        <small className="hint-text">
+          {date && 'Осталось рабочих дней: ' + days + '. '}Минимум 15 до первого раскрытия. В демо учитываются понедельник–пятница.
+        </small>
+        <h2>Автор и соавторы</h2>
+        <div className="summary"><p>{author}</p><p>{data.author_organization}</p>{foreign && <p>{AFFILIATION_EN}</p>}</div>
+        <label><input type="checkbox" checked={data.student} onChange={e => set('student', e.target.checked)} /> Я обучающийся</label>
+        <label className="form-row">Контактный email {data.student ? '' : 'работника @sirius.ru'} *
+          <input type="email" required {...address.props} autoComplete="off" value={data.contact} onChange={e => set('contact', e.target.value)} />
+          {address.hint}
+        </label>
+        {data.coauthors.map((c, i) => <div className="author-grid" key={i}>
+          <label className="form-row">ФИО соавтора {i + 1} *
+            <input required {...inputs.props('name'+i)} value={c.full_name} onChange={e => updateCoauthor(i, { full_name: e.target.value })} />
+            {inputs.hint('name'+i)}
+          </label>
+          <label className="form-row">Организация *
+            <input required {...inputs.props('org'+i)} value={c.organization} onChange={e => updateCoauthor(i, { organization: e.target.value })} />
+            {inputs.hint('org'+i)}
+          </label>
+          <label className="form-row">Должность
+            <input value={c.work_position} onChange={e => updateCoauthor(i, { work_position: e.target.value })} />
+          </label>
+          <div className="request-actions">
+            <label><input type="checkbox" checked={!!c.student} onChange={e => updateCoauthor(i, { student: e.target.checked })} /> Обучающийся</label>
+            <button className="remove-button" aria-label="Удалить соавтора" onClick={() => set('coauthors', data.coauthors.filter((_, n) => n !== i))}>×</button>
+          </div>
+        </div>)}
+        <button className="add-button" onClick={() => set('coauthors', [...data.coauthors, { full_name: '', organization: '', work_position: '' }])}>+ Добавить соавтора</button>
+        {allStudents(data) && <label className="form-row">ФИО научного руководителя *
+          <input required {...inputs.props('supervisor')} value={data.supervisor} onChange={e => set('supervisor', e.target.value)} />
+          {inputs.hint('supervisor')}
+        </label>}
+        <label className="form-row">Редактор (если есть)
+          <input value={data.editor} maxLength={255} onChange={e => set('editor', e.target.value)} placeholder="ФИО редактора" />
+        </label>
+      </div>}
+      {step === 1 && form && <div className="wizard-panel">
+        <h2>Комплект документов</h2>
+        <small>Только вымышленные материалы. До 30 МБ на файл. Загрузки сохраняются сразу.</small>
+        {attachment('material', 'Материал Word (.doc, .docx) *')}
+        {foreign && <>
+          <div className="summary">Включите в русский реферат перевод названия «{data.russian_title}» и всех авторов:
+            {' '}{[author, ...data.coauthors.map(c => c.full_name)].map(initials).join(', ')}. Тезисы требуют отдельного согласования.</div>
+          {attachment('abstract', 'Русский реферат (PDF, PNG, JPEG) *')}
+        </>}
+        <CertificatePanel form={form} onChange={applyResponse} busy={busy} setBusy={setBusy} />
+      </div>}
+      {step >= 2 && form && <div className="wizard-panel">
+        <h2>{step === 2 ? 'Проверьте данные' : 'Подтверждение подачи'}</h2>
+        <div className="summary">
+          <p><strong>{data.title}</strong> {foreign && ' / ' + data.russian_title}</p>
+          <p>{materialTypes.find(m => m.code === data.type)?.name} · {data.field} · {data.print_sheets} печ. л.</p>
+          <p>Авторы: {[author, ...data.coauthors.map(c => c.full_name)].join(', ')} · {data.contact}</p>
+          {data.editor && <p>Редактор: {data.editor}</p>}
+          {allStudents(data) && <p>Научный руководитель: {data.supervisor}</p>}
+          <p>{data.publication_place} · публикация {data.publication_date}</p>
+          <p className={days < 15 ? 'critical' : ''}>Первое раскрытие {date} · рабочих дней до раскрытия: {days}</p>
+          <p>Файлы: {form.files.map(f => f.name).join(', ')}</p>
+          <p>Справка v{currentCertificate(form)?.version} · {currentCertificate(form)?.scan?.name}</p>
+          {data.original_id && <p>Изменения: {data.changes}</p>}
+        </div>
+        {step === 3 && <label><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
+          Подтверждаю комплектность, совпадение названий, аффилиации и наличие необходимых подписей.
+          После подачи изменения возможны только при возврате.</label>}
+      </div>}
+    </fieldset>
+    {error && <div className="error" role="alert">{error}</div>}
+    {(notice || busy) && <p role="status">{busy ? 'Сохранение…' : notice}</p>}
+    <div className="wizard-footer">
+      {step > 0 && <button className="back-button" disabled={busy} onClick={() => move(step - 1)}>← Назад</button>}
+      <div className="spacer" />
+      {step === 0 && <button className="save-draft-button" disabled={busy} onClick={() => run(async () => {
+        if (!validFields(true)) return;
+        const saved = await save();
+        setNotice('Изменения в заявке №' + saved.id + ' сохранены');
+      })}>Сохранить черновик</button>}
+      <button className="new-request-button" disabled={busy || (step === 3 && !confirmed)} onClick={next}>
+        {step === 3 ? 'Отправить заявку' : 'Далее →'}
+      </button>
+    </div>
+  </div>;
 }

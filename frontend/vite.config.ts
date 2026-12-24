@@ -11,6 +11,7 @@ export default defineConfig({
       '/refresh': 'http://localhost:8000',
       '/me': 'http://localhost:8000',
       '/fields': 'http://localhost:8000',
+      '/secretary': 'http://localhost:8000',
       '/forms': 'http://localhost:8000',
       '/files': 'http://localhost:8000',
     },

@@ -1,68 +1,70 @@
 import { useEffect, useState } from 'react';
-import { listMyForms, getForm, getReturns, withdrawForm } from '../api/forms';
-import {
-  generateConclusionPDFAsync,
-  generateConclusionDOCX,
-  downloadBlob,
-} from '../api/certificate';
-import type { Form, FormReturn, FormStatus } from '../types';
+import { approved, draftOf, editable, typeLabel, workingDays } from '../api/authorRules';
+import { MemoPanel } from './MemoPanel';
+import { listMyForms, getForm, getAuthorCard, withdrawForm, createForm, downloadFile } from '../api/forms';
+import { downloadBlob } from '../api/download';
+import type { Form, FormStatus } from '../types';
 
-const STATUS_LABELS: Record<FormStatus, string> = {
-  draft: 'Черновик',
-  submitted: 'На проверке',
-  accepted: 'Принята',
-  under_review: 'На экспертизе',
-  awaiting_approvement: 'На подписании',
-  approved: 'Завершена',
-  rejected: 'Возвращена',
-  archived: 'В архиве',
-  withdrawn: 'Отозвана',
-};
-
-const STATUS_COLORS: Record<FormStatus, string> = {
-  draft: '#8a94a6',
-  submitted: '#4bbecf',
-  accepted: '#2a8a99',
-  under_review: '#f0a020',
-  awaiting_approvement: '#f0a020',
-  approved: '#2e7d32',
-  rejected: '#b42318',
-  archived: '#8a94a6',
-  withdrawn: '#8a94a6',
-};
+import { Status } from './RequestInfo';
+import { STATUS_LABELS } from './formStatus';
 
 interface Props {
+  detail: number | null;
+  onSelect: (id: number | null) => void;
   onCreate: () => void;
   onEdit: (formId: number) => void;
 }
 
-export function RequestsPage({ onCreate, onEdit }: Props) {
+export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
   const [forms, setForms] = useState<Form[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Form | null>(null);
-  const [returns, setReturns] = useState<FormReturn[]>([]);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<FormStatus | 'all'>('all');
   const [withdrawing, setWithdrawing] = useState(false);
   const [conclusionLoading, setConclusionLoading] = useState(false);
 
-  useEffect(() => {
-    listMyForms()
-      .then(setForms)
-      .catch((e) => setError(e.message))
-      .finally(() => setLoading(false));
-  }, []);
+  const [changes, setChanges] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const [pending, setPending] = useState(false);
 
-  async function openForm(id: number) {
-    try {
-      const form = await getForm(id);
-      setSelected(form);
-      const r = await getReturns(id);
-      setReturns(r);
-    } catch (e: any) {
-      setError(e.message);
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(null);
+    setChanges('');
+    async function read() {
+      const item = detail ? await getAuthorCard(detail) : null;
+      // Only a confirmed original can have linked repeat applications.
+      const items = !item || approved(item) ? await listMyForms() : [];
+      if (active) {
+        setSelected(item);
+        setForms(items);
+      }
     }
+    read().catch(e => { if (active) { setError(e.message); setSelected(null); } })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [detail, attempt]);
+
+  async function startRepeat(f: Form) {
+    setPending(true);
+    setError(null);
+    try {
+      const draft = await createForm({ ...draftOf(f), original_id: f.id, changes: changes.trim(),
+        publication_date: '', first_disclosure_date: '' });
+      onEdit(draft.id);
+    } catch (e) { setError((e as Error).message); }
+    finally { setPending(false); }
+  }
+
+  async function saveFile(id: number, fileId: number, name: string) {
+    setPending(true);
+    setError(null);
+    try { downloadBlob(await downloadFile(id, fileId), name); }
+    catch (e) { setError((e as Error).message); }
+    finally { setPending(false); }
   }
 
   async function handleWithdraw() {
@@ -73,8 +75,8 @@ export function RequestsPage({ onCreate, onEdit }: Props) {
       const updated = await withdrawForm(selected.id);
       setSelected(updated);
       setForms((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
-    } catch (e: any) {
-      setError(e.message);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Операция не выполнена');
     } finally {
       setWithdrawing(false);
     }
@@ -83,16 +85,28 @@ export function RequestsPage({ onCreate, onEdit }: Props) {
   async function handleDownloadConclusion(format: 'pdf' | 'docx') {
     if (!selected || !selected.conclusion) return;
     setConclusionLoading(true);
+    setError(null);
     try {
+      const fresh = await getForm(selected.id);
+      if (!approved(fresh) || !fresh.conclusion || fresh.conclusion.version !== selected.conclusion.version)
+        throw Error('Утверждённая версия недоступна. Обновите карточку.');
+      const copy = fresh.conclusion.approvedCopy;
+      if (copy) {
+        const blob = await downloadFile(fresh.id, copy[format]);
+        downloadBlob(blob, 'approved-v' + fresh.conclusion.version + '.' + format);
+        return;
+      }
+      // Earlier demonstration records have no stored files.
       const data = {
         form_id: selected.id,
-        title: selected.field_name ?? 'Без названия',
+        title: fresh.title ?? 'Без названия',
         field: selected.field_name ?? '—',
         version: selected.conclusion.version,
-        content: selected.conclusion.content,
-        confirmed_by: selected.conclusion.confirmed_by ?? '—',
-        confirmed_at: selected.conclusion.confirmed_at ?? new Date().toISOString(),
+        content: fresh.conclusion.content,
+        confirmed_by: fresh.conclusion.confirmed_by!,
+        confirmed_at: fresh.conclusion.confirmed_at!,
       };
+      const { generateConclusionPDFAsync, generateConclusionDOCX } = await import('../api/certificate');
       if (format === 'pdf') {
         const blob = await generateConclusionPDFAsync(data);
         downloadBlob(blob, `conclusion-${selected.id}.pdf`);
@@ -100,32 +114,46 @@ export function RequestsPage({ onCreate, onEdit }: Props) {
         const blob = await generateConclusionDOCX(data);
         downloadBlob(blob, `conclusion-${selected.id}.docx`);
       }
-    } catch (e: any) {
-      setError(e.message);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Операция не выполнена');
     } finally {
       setConclusionLoading(false);
     }
   }
 
   if (loading) return <div className="loader">Загрузка…</div>;
-  if (error) return <div className="error">{error}</div>;
+  if (error && !selected) return <div className="requests-page">
+    <p className="error" role="alert">{error}</p>
+    <button className="back-button" onClick={() => setAttempt(attempt + 1)}>Повторить</button>
+    {detail && <button className="back-button" onClick={() => onSelect(null)}>К списку</button>}
+  </div>;
 
   if (selected) {
-    const canEdit = selected.status === 'draft' || selected.status === 'rejected';
+    const returns = selected.returns ?? [];
+    const canEdit = editable(selected);
     const canWithdraw = selected.status === 'submitted';
-    const canDownloadConclusion =
-      selected.status === 'approved' && Boolean(selected.conclusion);
+    const canDownloadConclusion = approved(selected);
+    const deadline = selected.first_disclosure_date || selected.publication_date;
     const afterAcceptance =
       selected.status === 'accepted' ||
       selected.status === 'under_review' ||
+      selected.status === 'collected' ||
+      selected.status === 'external' ||
       selected.status === 'awaiting_approvement' ||
       selected.status === 'approved' ||
       selected.status === 'archived';
 
     return (
       <div className="requests-page">
-        <button className="back-button" onClick={() => setSelected(null)}>← Назад</button>
-        <h1>Заявка №{selected.id}</h1>
+        <button className="back-button" onClick={() => onSelect(null)}>← Назад</button>
+        <h1>Заявка №{selected.id} · {selected.title || 'Без названия'}</h1>
+        {error && <div role="alert" className="error">{error}</div>}
+        {selected.original_id && <div className="request-card">
+          <button className="back-button" onClick={() => onSelect(selected.original_id!)}>Исходная заявка №{selected.original_id}</button>
+          <p>Существенные изменения: {selected.changes}</p>
+        </div>}
+        {forms.filter(f => f.original_id === selected.id).map(f => <button key={f.id} className="back-button"
+          onClick={() => onSelect(f.id)}>Повторная экспертиза №{f.id} · {STATUS_LABELS[f.status]}</button>)}
 
         {selected.status === 'rejected' && returns.length > 0 && (
           <div className="error-banner" role="alert">
@@ -135,15 +163,32 @@ export function RequestsPage({ onCreate, onEdit }: Props) {
         )}
 
         <div className="request-card">
-          <p><strong>Статус:</strong> <span className="status-badge" style={{ background: STATUS_COLORS[selected.status] }}>{STATUS_LABELS[selected.status]}</span></p>
-          <p><strong>Вид:</strong> {selected.type ?? '—'}</p>
+          <p><strong>Статус:</strong> <Status f={selected} /></p>
+          <p><strong>Вид:</strong> {typeLabel(selected.type)}</p>
           <p><strong>Направление:</strong> {selected.field_name ?? '—'}</p>
           <p><strong>Место публикации:</strong> {selected.publication_place ?? '—'}</p>
-          <p><strong>Дата:</strong> {selected.publication_date ?? '—'}</p>
-          <p><strong>Язык:</strong> {selected.language}</p>
+          <p><strong>Дата публикации:</strong> {selected.publication_date ?? '—'}</p>
+          <p><strong>Язык:</strong> {selected.language === 'ru' ? 'Русский' : selected.language === 'en' ? 'Английский' : 'Другой иностранный'}</p>
+          {selected.russian_title && <p>Перевод названия: {selected.russian_title}</p>}
+          <p>Авторы: {[selected.author_name, ...selected.coauthors.map(c => c.full_name)].filter(Boolean).join(', ')}</p>
+          {selected.editor && <p>Редактор: {selected.editor}</p>}
+          {selected.print_sheets && <p>Печатные листы: {selected.print_sheets}</p>}
           <p><strong>Создана:</strong> {new Date(selected.created_at).toLocaleString('ru')}</p>
           {selected.submitted_at && <p><strong>Отправлена:</strong> {new Date(selected.submitted_at).toLocaleString('ru')}</p>}
-          {selected.is_critical && <p className="critical">⚠️ Критический срок (менее 15 рабочих дней)</p>}
+          <p>Первое раскрытие: {deadline || '—'} · версия подачи: {selected.version || '—'}</p>
+          {deadline && !canDownloadConclusion && <p className={selected.is_critical ? 'critical' : ''}>
+            {selected.is_critical && 'Критический срок • '}до раскрытия осталось рабочих дней: {workingDays(deadline)}</p>}
+          {selected.files.map(file => <button key={file.id} disabled={pending} className="back-button"
+            onClick={() => saveFile(selected.id, file.id, file.name)}>Скачать {file.name}</button>)}
+          {selected.certificates?.map(c => <details key={c.version}>
+            <summary>Справка v{c.version} · {c.valid ? 'актуальная' : 'предыдущая'}</summary>
+            {c.signed_at && <p>{c.signed_by} · {new Date(c.signed_at).toLocaleString('ru')}</p>}
+            {([['pdf', c.pdf], ['docx', c.docx]] as const).map(([ext, fileId]) =>
+              <button key={ext} className="back-button" disabled={pending}
+                onClick={() => saveFile(selected.id, fileId, 'certificate-v' + c.version + '.' + ext)}>{ext.toUpperCase()}</button>)}
+            {c.scan && <button className="back-button" disabled={pending}
+              onClick={() => saveFile(selected.id, c.scan!.id, c.scan!.name)}>Скан • {c.scan.name}</button>}
+          </details>)}
         </div>
 
         {(canEdit || canWithdraw) && (
@@ -161,7 +206,8 @@ export function RequestsPage({ onCreate, onEdit }: Props) {
           </div>
         )}
 
-        {afterAcceptance && selected.status !== 'approved' && (
+        {selected.status === 'external' && selected.memo && <MemoPanel key={selected.id} form={selected} onChange={setSelected} />}
+        {afterAcceptance && !canDownloadConclusion && (
           <p className="hint-text">
             Отзыв возможен только до приёма. Заключение будет доступно после утверждения.
           </p>
@@ -170,6 +216,13 @@ export function RequestsPage({ onCreate, onEdit }: Props) {
         {canDownloadConclusion && (
           <div className="conclusion-block">
             <h2>Экспертное заключение</h2>
+            {selected.conclusion!.approvedCopy && <>
+              <p>{selected.conclusion!.approvedCopy.registration}</p>
+              <p><strong>Решение комиссии</strong> · {selected.conclusion!.approvedCopy.result}</p>
+            </>}
+            <p className="opinion-text">{selected.conclusion!.content}</p>
+            <p>{selected.delivery ?? 'Скан выдают ответным письмом. Отправка пока не подтверждена.'}</p>
+            <p>Оригинал • ЦИСПТ, 2 этаж, зона 5.6, каб. 2.5.</p>
             <p><strong>Версия:</strong> {selected.conclusion!.version}</p>
             <p><strong>Утверждено:</strong> {selected.conclusion!.confirmed_by ?? '—'}</p>
             <p><strong>Дата утверждения:</strong> {selected.conclusion!.confirmed_at ? new Date(selected.conclusion!.confirmed_at).toLocaleString('ru') : '—'}</p>
@@ -178,7 +231,7 @@ export function RequestsPage({ onCreate, onEdit }: Props) {
             </p>
             <div className="certificate-actions">
               <button className="new-request-button" onClick={() => handleDownloadConclusion('pdf')} disabled={conclusionLoading}>
-                {conclusionLoading ? 'Генерируем…' : 'Скачать PDF'}
+                {conclusionLoading ? 'Подготовка…' : 'Скачать PDF'}
               </button>
               <button className="save-draft-button" onClick={() => handleDownloadConclusion('docx')} disabled={conclusionLoading}>
                 Скачать DOCX
@@ -187,29 +240,37 @@ export function RequestsPage({ onCreate, onEdit }: Props) {
           </div>
         )}
 
-        {selected.status !== 'approved' && selected.status !== 'draft' && selected.status !== 'rejected' && selected.status !== 'withdrawn' && (
-          <p className="hint-text">Итоговое заключение пока не утверждено. Текущий этап: {STATUS_LABELS[selected.status]}.</p>
-        )}
-
-        {returns.length > 0 && (
-          <div className="returns-block">
-            <h2>История возвратов</h2>
-            {returns.map((r, i) => (
-              <div key={i} className="return-item">
-                <p>{r.reason}</p>
-                <small>{new Date(r.created_at).toLocaleString('ru')}</small>
-              </div>
-            ))}
-          </div>
-        )}
+        {canDownloadConclusion && <section className="request-card">
+          <h2>Повторная экспертиза</h2>
+          <p>Если содержание существенно изменилось, уточните необходимость новой экспертизы у ответственного. Исходное ЭЗ останется связано с прежней версией.</p>
+          <label className="form-row">Существенные изменения
+            <textarea value={changes} disabled={pending} onChange={e => setChanges(e.target.value)} />
+          </label>
+          <button className="new-request-button" disabled={pending || !changes.trim()}
+            onClick={() => startRepeat(selected)}>Создать связанную заявку</button>
+        </section>}
+        <section className="request-card">
+          <h2>История и комментарии</h2>
+          {!selected.history?.length && <p>Нет записей</p>}
+          <ol className="author-history">{selected.history?.map((event, i) => <li key={i}>
+            <small>{new Date(event.created_at).toLocaleString('ru')}</small> · {event.action}
+            {event.comment && <p>{event.comment}</p>}
+          </li>)}</ol>
+          {selected.versions?.map(v => <details key={v.version}>
+            <summary>Подача v{v.version} · {new Date(v.submitted_at).toLocaleString('ru')}</summary>
+            <p>{v.data.title} · {v.data.publication_place} · {v.data.publication_date} {v.certificate_version && '· справка v' + v.certificate_version}</p>
+            {v.files.map(file => <button key={file.id} className="back-button" disabled={pending}
+              onClick={() => saveFile(selected.id, file.id, file.name)}>{file.name}</button>)}
+          </details>)}
+        </section>
       </div>
     );
   }
 
+  const q = search.trim().toLowerCase();
   const filtered = forms.filter((f) => {
     if (filter !== 'all' && f.status !== filter) return false;
-    const q = search.trim().toLowerCase();
-    if (q && !(f.field_name ?? '').toLowerCase().includes(q) && !(f.publication_place ?? '').toLowerCase().includes(q)) return false;
+    if (q && ![f.id, f.title, f.field_name, f.publication_place].join(' ').toLowerCase().includes(q)) return false;
     return true;
   });
 
@@ -230,11 +291,12 @@ export function RequestsPage({ onCreate, onEdit }: Props) {
           <div className="requests-filters">
             <input
               type="text"
-              placeholder="Поиск по направлению или месту публикации…"
+              aria-label="Поиск по заявкам"
+              placeholder="Номер, название, направление или место…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
-            <select value={filter} onChange={(e) => setFilter(e.target.value as FormStatus | 'all')}>
+            <select aria-label="Статус" value={filter} onChange={(e) => setFilter(e.target.value as FormStatus | 'all')}>
               <option value="all">Все статусы</option>
               {Object.entries(STATUS_LABELS).map(([k, v]) => (
                 <option key={k} value={k}>{v}</option>
@@ -243,20 +305,19 @@ export function RequestsPage({ onCreate, onEdit }: Props) {
           </div>
 
           <div className="requests-list">
+            {!filtered.length && <p className="empty-state">По вашему запросу заявок нет</p>}
             {filtered.map((f) => (
-              <div key={f.id} className="request-row" onClick={() => openForm(f.id)}>
-                <div className="request-row-main">
-                  <span className="request-id">№{f.id}</span>
-                  <span className="request-title">{f.field_name ?? 'Без направления'}</span>
-                </div>
-                <div className="request-row-meta">
-                  <span className="status-badge" style={{ background: STATUS_COLORS[f.status] }}>
-                    {STATUS_LABELS[f.status]}
-                  </span>
-                  <span>{f.publication_date ?? '—'}</span>
-                  {f.is_critical && <span className="critical">⚠️</span>}
-                </div>
-              </div>
+              <button key={f.id} className="request-row" onClick={() => onSelect(f.id)}>
+                <span className="request-row-main">
+                  <span className="request-id">№{f.id} · {new Date(f.submitted_at || f.created_at).toLocaleDateString('ru')}</span>
+                  <span className="request-title">{f.title || 'Без названия'}</span>
+                </span>
+                <span className="request-row-meta">
+                  <Status f={f} />
+                  <span>Раскрытие {f.first_disclosure_date || f.publication_date || '—'}</span>
+                  {f.is_critical && !approved(f) && <span className="critical">Критический срок</span>}
+                </span>
+              </button>
             ))}
           </div>
         </>

@@ -1,19 +1,16 @@
 import { jsPDF } from 'jspdf';
 import { Document, Packer, Paragraph, TextRun, AlignmentType } from 'docx';
+import { typeLabel, allStudents, AFFILIATION_EN } from './authorRules';
 import type { WizardData } from '../types';
-
-const MATERIAL_TYPE_LABELS: Record<string, string> = {
-  article: 'Статья',
-  thesis: 'Тезисы',
-  presentation: 'Презентационный материал',
-};
 
 const LANGUAGE_LABELS: Record<string, string> = {
   ru: 'Русский',
   en: 'Английский',
+  other: 'Другой иностранный',
 };
 
 export interface CertificateData {
+  version: number;
   material_type: string;
   title: string;
   title_foreign?: string;
@@ -32,18 +29,19 @@ export interface ConclusionData {
   field: string;
   version: number;
   content: string;
+  registration?: string;
   confirmed_by: string;
   confirmed_at: string;
 }
 
 function buildLines(data: CertificateData): string[] {
   const lines: string[] = [];
-  lines.push('АВТОРСКАЯ СПРАВКА');
+  lines.push('АВТОРСКАЯ СПРАВКА • версия ' + data.version);
   lines.push('');
-  lines.push(`Вид материала: ${MATERIAL_TYPE_LABELS[data.material_type] ?? data.material_type}`);
+  lines.push(`Вид материала: ${typeLabel(data.material_type)}`);
   lines.push(`Название: ${data.title}`);
   if (data.title_foreign) {
-    lines.push(`Title (foreign): ${data.title_foreign}`);
+    lines.push(`Оригинал: ${data.title_foreign}`);
   }
   lines.push(`Язык: ${LANGUAGE_LABELS[data.language] ?? data.language}`);
   lines.push(`Направление: ${data.field}`);
@@ -76,8 +74,8 @@ let cachedFontBase64: string | null = null;
 async function loadRobotoBase64(): Promise<string> {
   if (cachedFontBase64) return cachedFontBase64;
 
-  const ttfUrl = 'https://cdn.jsdelivr.net/gh/googlefonts/roboto@main/src/hinted/Roboto-Regular.ttf';
-  const resp = await fetch(ttfUrl);
+  const resp = await fetch(new URL('../Roboto-Regular.ttf', import.meta.url));
+  if (!resp.ok) throw Error('Не удалось загрузить шрифт PDF. Повторите попытку');
   const arrayBuffer = await resp.arrayBuffer();
 
   let binary = '';
@@ -108,7 +106,7 @@ export async function generatePDFAsync(data: CertificateData): Promise<Blob> {
 
   doc.setFontSize(16);
   doc.setTextColor(26, 26, 46);
-  doc.text('АВТОРСКАЯ СПРАВКА', pageWidth / 2, y, { align: 'center' });
+  doc.text('АВТОРСКАЯ СПРАВКА • версия ' + data.version, pageWidth / 2, y, { align: 'center' });
   y += 4;
 
   doc.setDrawColor(75, 190, 207);
@@ -117,7 +115,7 @@ export async function generatePDFAsync(data: CertificateData): Promise<Blob> {
   y += 10;
 
   const fields: Array<[string, string]> = [
-    ['Вид материала', MATERIAL_TYPE_LABELS[data.material_type] ?? data.material_type],
+    ['Вид материала', typeLabel(data.material_type)],
     ['Название', data.title],
     ['Язык', LANGUAGE_LABELS[data.language] ?? data.language],
     ['Направление', data.field],
@@ -125,6 +123,8 @@ export async function generatePDFAsync(data: CertificateData): Promise<Blob> {
     ['Дата публикации', data.publication_date],
     ['Количество печатных листов', data.printed_sheets],
   ];
+
+  if (data.title_foreign) fields.splice(2, 0, ['Оригинал', data.title_foreign]);
 
   fields.forEach(([label, value]) => {
     if (y > 270) {
@@ -138,10 +138,15 @@ export async function generatePDFAsync(data: CertificateData): Promise<Blob> {
     doc.setFontSize(11);
     doc.setTextColor(26, 26, 46);
     const valueLines = doc.splitTextToSize(value || '—', pageWidth - 20 - 80);
-    doc.text(valueLines, 80, y);
-    y += Math.max(7, valueLines.length * 5 + 2);
+    for (const line of valueLines) {
+      if (y > 275) { doc.addPage(); y = 20; }
+      doc.text(line, 80, y);
+      y += 5;
+    }
+    y += 2;
   });
 
+  if (y > 250) { doc.addPage(); y = 20; }
   y += 6;
 
   doc.setFontSize(12);
@@ -149,40 +154,20 @@ export async function generatePDFAsync(data: CertificateData): Promise<Blob> {
   doc.text('Авторы:', 20, y);
   y += 7;
 
-  data.authors.forEach((a, i) => {
-    if (y > 270) {
-      doc.addPage();
-      y = 20;
+  const writePerson = (name: string, org: string) => {
+    for (const value of [name, org]) {
+      doc.setFontSize(value === name ? 11 : 9);
+      for (const line of doc.splitTextToSize(value, 160)) {
+        if (y > 272) { doc.addPage(); y = 20; }
+        doc.text(line, 25, y);
+        y += 5;
+      }
     }
-    doc.setFontSize(11);
-    doc.text(`${i + 1}. ${a.full_name}`, 25, y);
-    y += 5;
-    doc.setFontSize(9);
-    doc.setTextColor(138, 148, 166);
-    doc.text(`   ${a.organization}`, 25, y);
-    y += 7;
-    doc.setTextColor(26, 26, 46);
-  });
-
-  if (data.supervisor) {
-    if (y > 260) {
-      doc.addPage();
-      y = 20;
-    }
-    y += 4;
-    doc.setFontSize(12);
-    doc.text('Научный руководитель:', 20, y);
-    y += 7;
-    doc.setFontSize(11);
-    doc.text(data.supervisor.full_name, 25, y);
-    y += 5;
-    doc.setFontSize(9);
-    doc.setTextColor(138, 148, 166);
-    doc.text(`   ${data.supervisor.organization}`, 25, y);
-    y += 7;
-    doc.setTextColor(26, 26, 46);
-  }
-
+    y += 3;
+  };
+  data.authors.forEach((a, i) => writePerson((i + 1) + '. ' + a.full_name, a.organization));
+  if (data.supervisor) writePerson('Научный руководитель: ' + data.supervisor.full_name, data.supervisor.organization);
+  if (y > 250) { doc.addPage(); y = 20; }
   y += 10;
   doc.setFontSize(11);
   doc.text('Подпись автора: _________________', 20, y);
@@ -244,7 +229,7 @@ export async function generateConclusionPDFAsync(data: ConclusionData): Promise<
 
   doc.setFontSize(16);
   doc.setTextColor(26, 26, 46);
-  doc.text('ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ', pageWidth / 2, y, { align: 'center' });
+  doc.text(data.registration ? 'ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ • ПРОЕКТ' : 'ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ', pageWidth / 2, y, { align: 'center' });
   y += 4;
 
   doc.setDrawColor(75, 190, 207);
@@ -256,8 +241,11 @@ export async function generateConclusionPDFAsync(data: ConclusionData): Promise<
   doc.setTextColor(26, 26, 46);
   doc.text(`Заявка №${data.form_id}`, 20, y);
   y += 6;
-  doc.text(`Название: ${data.title}`, 20, y);
-  y += 6;
+  for (const line of doc.splitTextToSize('Название: ' + data.title, pageWidth - 40)) {
+    if (y > 255) { doc.addPage(); y = 20; }
+    doc.text(line, 20, y);
+    y += 6;
+  }
   doc.text(`Направление: ${data.field}`, 20, y);
   y += 6;
   doc.text(`Версия: ${data.version}`, 20, y);
@@ -273,12 +261,13 @@ export async function generateConclusionPDFAsync(data: ConclusionData): Promise<
     y += 6;
   });
 
+  if (y > 232) { doc.addPage(); y = 20; }
   y += 10;
   doc.setFontSize(10);
   doc.setTextColor(138, 148, 166);
-  doc.text(`Утверждено: ${data.confirmed_by}`, 20, y);
+  doc.text(data.registration ? 'На подписании • ' + data.registration : 'Утверждено: ' + data.confirmed_by, 20, y);
   y += 5;
-  doc.text(`Дата утверждения: ${new Date(data.confirmed_at).toLocaleString('ru')}`, 20, y);
+  if (!data.registration) doc.text(`Дата утверждения: ${new Date(data.confirmed_at).toLocaleString('ru')}`, 20, y);
 
   y += 10;
   doc.setFontSize(9);
@@ -298,7 +287,7 @@ export async function generateConclusionDOCX(data: ConclusionData): Promise<Blob
         children: [
           new Paragraph({
             alignment: AlignmentType.CENTER,
-            children: [new TextRun({ text: 'ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ', bold: true, size: 32 })],
+            children: [new TextRun({ text: data.registration ? 'ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ • ПРОЕКТ' : 'ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ', bold: true, size: 32 })],
           }),
           new Paragraph({ text: '' }),
           new Paragraph({ children: [new TextRun({ text: `Заявка №${data.form_id}`, bold: true })] }),
@@ -308,6 +297,7 @@ export async function generateConclusionDOCX(data: ConclusionData): Promise<Blob
           new Paragraph({ text: '' }),
           ...data.content.split('\n').map((line) => new Paragraph({ text: line })),
           new Paragraph({ text: '' }),
+          ...(data.registration ? [new Paragraph({ text: 'На подписании • ' + data.registration })] : [
           new Paragraph({ children: [new TextRun({ text: `Утверждено: ${data.confirmed_by}`, italics: true })] }),
           new Paragraph({
             children: [
@@ -316,7 +306,7 @@ export async function generateConclusionDOCX(data: ConclusionData): Promise<Blob
                 italics: true,
               }),
             ],
-          }),
+          })]),
           new Paragraph({ text: '' }),
           new Paragraph({
             children: [
@@ -335,23 +325,13 @@ export async function generateConclusionDOCX(data: ConclusionData): Promise<Blob
   return Packer.toBlob(doc);
 }
 
-export function downloadBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-}
-
 export function buildCertificateData(
   wizard: WizardData,
   authorFullName: string,
+  version: number,
 ): CertificateData {
   const authors = [
-    { full_name: authorFullName, organization: 'Университет «Сириус»' },
+    { full_name: authorFullName, organization: wizard.author_organization + (wizard.language === 'ru' ? '' : ' / ' + AFFILIATION_EN) },
     ...wizard.coauthors.map((c) => ({
       full_name: c.full_name,
       organization: c.organization,
@@ -359,12 +339,14 @@ export function buildCertificateData(
   ];
 
   return {
+    version,
+    supervisor: allStudents(wizard) ? { full_name: wizard.supervisor, organization: wizard.author_organization } : undefined,
     material_type: wizard.type,
-    title: wizard.title,
+    title: wizard.language === 'ru' ? wizard.title : wizard.russian_title,
     title_foreign: wizard.language !== 'ru' ? wizard.title : undefined,
     language: wizard.language,
     authors,
-    printed_sheets: wizard.printed_sheets || '—',
+    printed_sheets: wizard.print_sheets,
     field: wizard.field,
     publication_place: wizard.publication_place,
     publication_date: wizard.publication_date,

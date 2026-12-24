@@ -1,0 +1,46 @@
+import type { Form } from '../types';
+import { typeLabel, workingDays } from '../api/authorRules';
+import { STATUS_COLORS, STATUS_LABELS } from './formStatus';
+
+export function Status({ f }: { f: Form }) {
+  const background = STATUS_COLORS[f.status];
+  const darkText = ['#8a94a6', '#4bbecf', '#2a8a99', '#f0a020'].includes(background);
+  return <span className="status-badge" style={{ background, color: darkText ? '#08141e' : undefined }}>{STATUS_LABELS[f.status]}</span>;
+}
+
+export function Deadline({ f }: { f: Form }) {
+  const end = f.first_disclosure_date || f.publication_date;
+  if (!end) return <span>Срок не указан</span>;
+  if (f.status === 'approved' || f.status === 'archived') return <span>Раскрытие {end}</span>;
+  const days = workingDays(end);
+  const overdue = new Date(end + 'T23:59:59.999') < new Date();
+  return <span className={days <= 15 ? 'critical' : ''}>
+    {overdue ? 'Просрочена' : days <= 15 ? 'Критический срок' : 'Раскрытие'} · {end}
+    {!overdue && <small> · рабочих дней: {days}</small>}
+  </span>;
+}
+
+export function RecordInfo({ f }: { f: Form }) {
+  const o = f.office;
+  return <section className="request-card">
+    <h2>{f.title || 'Без названия'}</h2>
+    <p>{typeLabel(f.type)} · {f.language} · {f.print_sheets || '—'} печ. л.</p>
+    {f.russian_title && <p>Русское название: {f.russian_title}</p>}
+    <p>Направление: {f.field_name} {o?.route && ' · маршрут ' + o.route}</p>
+    <p>{f.publication_place} · публикация {f.publication_date}</p>
+    <p><Deadline f={f} /></p>
+    <p>Подача {f.version && 'v' + f.version} · {f.submitted_at ? new Date(f.submitted_at).toLocaleString('ru') : '—'}</p>
+    {o?.accepted && <p>Принята №{o.accepted.number} · {new Date(o.accepted.at).toLocaleString('ru')}</p>}
+    <p><strong>{f.author_name}</strong> · {f.contact || 'Контакт не указан'} {f.student && ' · обучающийся'}</p>
+    <p>{f.author_organization}</p>
+    {!!f.returns?.length && <details>
+      <summary>Возвраты · {f.returns.length}</summary>
+      {f.returns.map((r,i) => <p key={i}>{new Date(r.created_at).toLocaleString('ru')} · {r.reason}</p>)}
+    </details>}
+    {f.coauthors.map((c,i) => <p key={i}>Соавтор: {c.full_name} · {c.organization} · {c.student ? 'обучающийся' : c.work_position}</p>)}
+    <p>Редактор: {f.editor || 'Не указан'}</p>
+    {f.supervisor && <p>Научный руководитель: {f.supervisor}</p>}
+    {f.original_id && <p>Повторная экспертиза по №{f.original_id} · {f.changes}</p>}
+    {o?.external?.map((e,i) => e.result && <p key={i}>Ответ от {new Date(e.result.at).toLocaleString('ru')} · {e.result.text}</p>)}
+  </section>;
+}

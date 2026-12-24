@@ -1,0 +1,202 @@
+import { useEffect, useState } from 'react';
+import { currentCertificate } from '../api/authorRules';
+import { USE_MOCK } from '../api/client';
+import { downloadBlob } from '../api/download';
+import { secretaryApi } from '../api/secretary';
+import type { Command } from '../api/secretary.interface';
+import { checks, disputed, expertName, last, registered } from '../api/secretaryRules';
+import type { Form } from '../types';
+import { DashboardPage } from './DashboardPage';
+import { Status, Deadline, RecordInfo } from './RequestInfo';
+import { MemoPanel } from './MemoPanel';
+import { Assignment, ExternalReview, Inspection, Issue, Review } from './SecretaryActions';
+
+function FileList({ f, download }: { f: Form; download: (id: number, name: string) => void }) {
+  const cert = currentCertificate(f);
+  const files = f.files.map(x => ({ id: x.id, name: x.name, label: x.type === 'abstract' ? 'Реферат' : 'Материал' }));
+  if (cert) {
+    files.push({ id: cert.pdf, name: 'certificate-v' + cert.version + '.pdf', label: 'Справка' },
+      { id: cert.docx, name: 'certificate-v' + cert.version + '.docx', label: 'Справка' });
+    if (cert.scan) files.push({ ...cert.scan, label: 'Скан' });
+  }
+  const copy = f.conclusion?.approvedCopy;
+  if (copy && registered(f)) {
+    for (const ext of ['pdf','docx'] as const) {
+      files.push({ label: 'Утверждённое ЭЗ ' + copy.registration, id: copy[ext],
+        name: 'approved-v' + f.conclusion!.version + '.' + ext });
+    }
+  }
+  for (const edition of f.office?.editions ?? []) {
+    const label = 'Проект ЭЗ №' + edition.number + ' от ' + edition.date + ' · ' + edition.generationMs + ' мс';
+    for (const ext of ['pdf','docx'] as const) {
+      files.push({ label, id: edition[ext], name: 'conclusion-v' + edition.version + '.' + ext });
+    }
+  }
+  for (const item of f.office?.external ?? []) {
+    if (item.result) files.push({ id: item.result.file, label: 'Внешний ответ v' + item.result.version, name: item.result.name });
+  }
+  return <section className="request-card">
+    <h2>Документы</h2>
+    {!files.length && <p>Вложения отсутствуют. Для начальных примеров без файлов приём заблокирован.</p>}
+    {cert && <p>Справка v{cert.version} · {cert.signed_at ? 'Подписание отмечено: ' + cert.signed_by + ' ' + new Date(cert.signed_at).toLocaleString('ru') : 'Нет подписи'}</p>}
+    {files.map(file => <button className="back-button" key={file.id} onClick={() => download(file.id, file.name)}>
+      {file.label} · скачать {file.name}
+    </button>)}
+  </section>;
+}
+
+function History({ f }: { f: Form }) {
+  return <section className="request-card">
+    <h2>История заявки</h2>
+    {f.office?.checks?.map((check,i) => <details key={'c' + i}>
+      <summary>Проверка v{check.version} · {new Date(check.at).toLocaleString('ru')}</summary>
+      <p>Пройдено {Object.values(check.marks).filter(Boolean).length} из {Object.keys(check.marks).length} · оригиналы {check.originals ? 'получены' : 'не отмечены'}</p>
+      {Object.entries(check.marks).map(([key, passed]) => <p key={key}>
+        {passed ? '✓' : '—'} {checks(f).find(([id]) => id === key)?.[1] ?? key}
+      </p>)}
+      <p>{check.note}</p>
+    </details>)}
+    {f.office?.teams?.map((team,i) => <details key={'t' + i}>
+      <summary>Состав от {new Date(team.at).toLocaleString('ru')}</summary>
+      <p>{team.members.map(expertName).join(', ')} · председатель {expertName(team.chair)}</p>
+    </details>)}
+    {!!f.office?.opinions?.length && <details><summary>Все зафиксированные мнения</summary>
+      {f.office.opinions.map((r,i) => <p key={i}>{expertName(r.expert)} · v{r.version} · раунд {r.round} · {r.decision} · {r.text} · {new Date(r.signed).toLocaleString('ru')}</p>)}
+    </details>}
+    {f.office?.external?.map((event,i) => <details key={'external-' + i}>
+      <summary>Уведомление о внешней экспертизе от {new Date(event.notified).toLocaleString('ru')}</summary>
+      <p>Основание — {event.reason}</p>
+      <p>Адресат — {event.recipient} · зафиксировано вручную, запрошена СЗ</p>
+      {event.sent && <p>СЗ {event.reference} · отправка {new Date(event.sent).toLocaleString('ru')} · {event.sender}</p>}
+    </details>)}
+    {f.office?.editions?.map(e => <details key={e.version}>
+      <summary>Отметки комиссии по ЭЗ №{e.number} · v{e.version}</summary>
+      {!e.marks?.length && <p>Пока нет отметок</p>}
+      {e.marks?.map(m => <p key={m.expert}>{expertName(m.expert)} · {new Date(m.at).toLocaleString('ru')} ·
+        {m.agree ? ' Подписано' : ' Несогласие — ' + m.reason}</p>)}
+    </details>)}
+    <ol className="author-history">{f.history?.map((h,i) => <li key={i}>
+      <small>{new Date(h.created_at).toLocaleString('ru')}</small> · {h.action}
+      {h.comment && <p>{h.comment}</p>}
+    </li>)}</ol>
+    {!f.history?.length && <p>Событий пока нет</p>}
+  </section>;
+}
+
+export function SecretaryPage() {
+  const [registry, setRegistry] = useState(false);
+  const [forms, setForms] = useState<Form[]>([]);
+  const [selected, setSelected] = useState<Form>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [retry, setRetry] = useState<number>();
+  const rows = registry ? forms.filter(registered) : forms;
+
+  async function perform(task: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try { await task(); }
+    catch (e) { setError((e as Error).message); window.scrollTo(0, 0); }
+    finally { setBusy(false); }
+  }
+  function load(id?: number) {
+    perform(async () => {
+      setRetry(id);
+      if (id) setSelected(await secretaryApi.get(id));
+      else {
+        setForms(await secretaryApi.list());
+        setSelected(undefined);
+      }
+      window.scrollTo(0, 0);
+    });
+  }
+  useEffect(() => { load(); }, []);
+
+  function updated(form: Form) {
+    setSelected(form);
+    setError('');
+    setNotice(last(form.history)?.action ?? 'Сохранено');
+    window.scrollTo(0, 0);
+  }
+  function run(cmd: Command, confirmation?: string) {
+    if (!selected || (confirmation && !confirm(confirmation))) return;
+    perform(async () => {
+      const result = await secretaryApi.execute(selected.id, selected.revision, cmd);
+      if (result.status === 'rejected') {
+        setForms(USE_MOCK ? forms.map(f => f.id === result.id ? result : f) : forms.filter(f => f.id !== result.id));
+        setSelected(undefined);
+        setRetry(undefined);
+        setNotice('Заявка №' + result.id + ' возвращена автору. Ожидается повторная подача.');
+      } else updated(result);
+    });
+  }
+  function download(id: number, name: string) {
+    if (selected) perform(async () => downloadBlob(await secretaryApi.download(selected.id, id), name));
+  }
+  return <>
+    <DashboardPage />
+    <main className="requests-page secretary">
+      <div className="requests-header">
+        <h1>{selected ? 'Заявка №' + selected.id : registry ? 'Реестр ЭЗ и архив' : 'Реестр заявок'}</h1>
+        <div className="certificate-actions">
+          {selected && <button className="back-button" disabled={busy} onClick={() => load()}>← К реестру</button>}
+          <button className="save-draft-button" disabled={busy} onClick={() => load(selected?.id)}>Обновить</button>
+        </div>
+      </div>
+      {!USE_MOCK && <p>Реальный режим. Доступны реестр, карточка, файлы и возврат. Для остальных действий требуется полный серверный контракт.</p>}
+      {busy && <p role="status">Обработка…</p>}
+      {notice && <p role="status" className="sec-notice">{notice}</p>}
+      {error && <div role="alert" className="error">{error} <button className="back-button" onClick={() => load(retry)}>Обновить данные</button></div>}
+      <fieldset disabled={busy}>
+        {!selected ? <>
+          <div className="sec-tabs">
+            {[false,true].map(value => <button key={String(value)} className={'nav-button ' + (registry === value ? 'active' : '')}
+              aria-pressed={registry === value} onClick={() => setRegistry(value)}>{value ? 'Реестр ЭЗ и архив' : 'Заявки'}</button>)}
+            {registry && USE_MOCK && <button className="save-draft-button" disabled={!rows.length}
+              onClick={() => perform(async () => downloadBlob(await secretaryApi.exportRegistry(), 'conclusions.csv'))}>Экспорт CSV</button>}
+          </div>
+          {!busy && !error && !rows.length && <p className="empty-state">{registry ? 'Утверждённых ЭЗ пока нет' : 'Нет поступивших заявок'}</p>}
+          <div className="requests-list">{rows.map(f => <button key={f.id} className="request-row" onClick={() => load(f.id)}>
+            <span className="request-row-main">
+              <span className="request-id">№{f.id} · {f.author_name} · {f.version && f.version > 1 ? 'Повторная подача v' + f.version : 'Первичная подача'}</span>
+              <span className="request-title">{f.title || 'Без названия'}</span>
+              {disputed(f) && <span className="critical">Несогласие с ЭЗ</span>}
+              {registry ? <small>ЭЗ №{f.office?.registration?.number} от {f.office?.registration?.date} · v{f.conclusion?.version}</small>
+                : <Deadline f={f} />}
+            </span>
+            <Status f={f} />
+          </button>)}</div>
+        </> : <div key={selected.id + '-' + selected.revision}>
+          <div className="sec-tabs"><Status f={selected} /><small>{selected.field_name}</small></div>
+          {selected.status === 'rejected' && <p className="sec-notice">Ожидается доработка автора. Показана последняя поданная версия.</p>}
+          <RecordInfo f={selected} />
+          <FileList f={selected} download={download} />
+          {['submitted','values_check'].includes(selected.status) && <Inspection f={selected} run={run} />}
+          {USE_MOCK && <>
+            {selected.status === 'accepted' && <Assignment f={selected} run={run} />}
+            {['under_review','collected'].includes(selected.status) && <Review f={selected} run={run} />}
+            {selected.status === 'external' && <>
+              {selected.memo && <MemoPanel form={selected} secretary onChange={updated} />}
+              <ExternalReview f={selected} run={run} />
+            </>}
+            {selected.status === 'awaiting_approvement' && <section className="request-card">
+              <h2>Подписание ЭЗ · v{selected.conclusion?.version}</h2>
+              <p>Подписи членов комиссии · {selected.office?.registration?.signatures.length ?? 0}</p>
+              <p>{selected.office?.registration?.signatures.join(', ')}</p>
+              {disputed(selected) ? <><p className="critical">Зафиксировано несогласие. Подписание остановлено.</p>
+                {last(selected.office?.editions)?.marks?.filter(m => !m.agree).map(m =>
+                  <p key={m.expert}>{expertName(m.expert)} — {m.reason}</p>)}
+              </> : <p>Выдача и архивирование доступны только после утверждения.</p>}
+            </section>}
+            {disputed(selected) && <Review f={selected} run={run} />}
+            {registered(selected) && <Issue f={selected} run={run} />}
+          </>}
+          <History f={selected} />
+        </div>}
+      </fieldset>
+    </main>
+  </>;
+}

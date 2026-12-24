@@ -1,177 +1,136 @@
 import { useEffect, useState } from 'react';
-import { useAuth } from '../auth/AuthContext';
-import { listMyForms, getForm } from '../api/forms';
-import {
-  generatePDFAsync,
-  generateDOCX,
-  downloadBlob,
-  buildCertificateData,
-} from '../api/certificate';
-import type { Form, WizardData } from '../types';
+import { listMyForms, getForm, generateCertificate, signCertificate, downloadFile, uploadFile } from '../api/forms';
+import { downloadBlob } from '../api/download';
+import { editable, currentCertificate, detailsError, draftOf, allStudents } from '../api/authorRules';
+import type { Form } from '../types';
 
-interface Props {
-  onBack: () => void;
+function Preview({ id, pdf }: { id: number; pdf: number }) {
+  const [url, setUrl] = useState('');
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let disposed = false;
+    let src = '';
+    setError('');
+    setUrl('');
+    downloadFile(id, pdf).then(blob => {
+      if (!disposed) {
+        src = URL.createObjectURL(blob);
+        setUrl(src);
+      }
+    }).catch(e => { if (!disposed) setError(e.message); });
+    return () => { disposed = true; if (src) URL.revokeObjectURL(src); };
+  }, [id, pdf]);
+  if (error) return <p role="alert">{error} Попробуйте скачать PDF.</p>;
+  return url ? <iframe className="certificate-preview" title="Просмотр справки" width="100%" height="360" src={url} />
+    : <p>Открываем PDF…</p>;
 }
 
-export function AuthorCertificatePage({ onBack }: Props) {
-  const { user } = useAuth();
-  const [forms, setForms] = useState<Form[]>([]);
-  const [selectedFormId, setSelectedFormId] = useState<number | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [generated, setGenerated] = useState<{ pdfUrl: string; docxBlob: Blob } | null>(null);
-  const [scanUploaded, setScanUploaded] = useState(false);
+interface PanelProps {
+  form: Form;
+  onChange: (form: Form) => void;
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
+}
 
-  useEffect(() => {
-    let alive = true;
-    listMyForms()
-      .then((data) => {
-        if (alive) setForms(data);
-      })
-      .catch((e) => {
-        if (alive) setError(e.message);
-      })
-      .finally(() => {
-        if (alive) setLoading(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  async function handleSelectForm(id: number) {
-    setSelectedFormId(id);
-    setGenerated(null);
-    setScanUploaded(false);
-    setError(null);
-  }
-
-  async function handleGenerate() {
-    if (!selectedFormId) {
-      setError('Выберите заявку');
-      return;
-    }
-    setError(null);
-    setLoading(true);
+export function CertificatePanel({ form, onChange, busy, setBusy }: PanelProps) {
+  const [error, setError] = useState('');
+  const [checked, setChecked] = useState(false);
+  const draft = draftOf(form);
+  const issue = detailsError(draft);
+  const cert = currentCertificate(form);
+  async function run(task: () => Promise<Form | void>) {
+    setBusy(true);
+    setError('');
     try {
-      const form = await getForm(selectedFormId);
-      const wizard: WizardData = {
-        type: form.type ?? 'article',
-        coauthors: form.coauthors,
-        editor: '',
-        publication_place: form.publication_place ?? '',
-        publication_date: form.publication_date ?? '',
-        language: form.language,
-        field: form.field_name ?? '',
-        direction: form.direction ?? '',
-        title: form.field_name ?? 'Без названия',
-        printed_sheets: '1.0',
-        files: form.files.map((f) => ({ id: f.id, name: f.name, type: f.type, size: f.size })),
-        author_certificate_uploaded: false,
-        abstract_uploaded: false,
-      };
-
-      const data = buildCertificateData(wizard, user?.full_name ?? user?.email ?? 'Автор');
-
-      const pdfBlob = await generatePDFAsync(data);
-      const docxBlob = await generateDOCX(data);
-      const pdfUrl = URL.createObjectURL(pdfBlob);
-
-      setGenerated({ pdfUrl, docxBlob });
-    } catch (e: any) {
-      console.error('Ошибка генерации справки:', e);
-      setError(e?.message ?? 'Ошибка генерации справки');
-    } finally {
-      setLoading(false);
-    }
+      const updated = await task();
+      if (updated) { onChange(updated); setChecked(false); }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally { setBusy(false); }
   }
-
-  function handleDownloadPDF() {
-    if (!generated) return;
-    const a = document.createElement('a');
-    a.href = generated.pdfUrl;
-    a.download = `author-certificate-${selectedFormId}.pdf`;
-    a.click();
+  function generate() {
+    if (cert && !confirm('Создать новую версию? Для неё потребуются новые подписи и скан.')) return;
+    run(() => generateCertificate(form.id, form.revision, draft));
   }
-
-  function handleDownloadDOCX() {
-    if (!generated) return;
-    downloadBlob(generated.docxBlob, `author-certificate-${selectedFormId}.docx`);
+  function download(fileId: number, name: string) {
+    run(async () => downloadBlob(await downloadFile(form.id, fileId), name));
   }
-
-  function handleScanUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setScanUploaded(true);
-  }
-
-  if (loading && forms.length === 0) {
-    return <div className="loader">Загрузка…</div>;
-  }
-
-  return (
-    <div className="certificate-page">
-      <div className="requests-header">
-        <button className="back-button" onClick={onBack}>← Назад</button>
-        <h1>Авторская справка</h1>
+  return <section className="certificate-card">
+    <h2>Авторская справка</h2>
+    <p>{form.title || 'Заполните данные заявки'} · {form.print_sheets || '—'} печ. л.</p>
+    {issue && <p className="critical">{issue}. Исправьте данные в мастере заявки.</p>}
+    {!cert && !!form.certificates?.length && <p className="critical">Данные изменились. Сформируйте новую справку.</p>}
+    <button className="new-request-button" disabled={busy || !!issue} onClick={generate}>
+      {cert ? 'Сформировать новую версию' : 'Сформировать справку'}
+    </button>
+    {cert && <>
+      <p>Версия {cert.version} · {cert.created_at ? new Date(cert.created_at).toLocaleString('ru') : 'Дата не указана'} · {cert.generation_ms} мс</p>
+      <div className="certificate-actions">
+        <button disabled={busy} className="save-draft-button" onClick={() => download(cert.pdf, 'certificate-' + form.id + '-v' + cert.version + '.pdf')}>Скачать PDF</button>
+        <button disabled={busy} className="save-draft-button" onClick={() => download(cert.docx, 'certificate-' + form.id + '-v' + cert.version + '.docx')}>Скачать DOCX</button>
       </div>
+      <Preview key={cert.pdf} id={form.id} pdf={cert.pdf} />
+      {!cert.signed_at ? <>
+        <p>Распечатайте справку и соберите подписи. В демо фиксируется факт подписания на бумаге.</p>
+        <label><input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)} />
+          Название и аффилиация сверены. {allStudents(draft)
+            ? 'Подписи обучающегося и научного руководителя получены.' : 'Справка подписана автором.'}</label>
+        <button className="save-draft-button" disabled={!checked || busy}
+          onClick={() => run(() => signCertificate(form.id, form.revision, checked, cert.id))}>Зафиксировать подписание</button>
+      </> : <>
+        <p>Подписание зафиксировал(а) {cert.signed_by} · {new Date(cert.signed_at).toLocaleString('ru')}</p>
+        {cert.scan ? <button className="save-draft-button" disabled={busy}
+          onClick={() => download(cert.scan!.id, cert.scan!.name)}>Скачать скан · {cert.scan.name}</button>
+          : <label className="form-row">Скан с подписями • PDF, JPEG или PNG
+            <input disabled={busy} type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={e => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) run(() => uploadFile(form.id, file, 'certificate_scan', form.revision, cert.id));
+            }} />
+          </label>}
+      </>}
+    </>}
+    {busy && <p role="status">Обработка…</p>}
+    {error && <div role="alert" className="error">{error}</div>}
+  </section>;
+}
 
-      {error && <div className="error" role="alert">{error}</div>}
-
-      <div className="certificate-card">
-        <h2>1. Выберите заявку</h2>
-        {forms.length === 0 ? (
-          <p>У вас нет заявок. Сначала создайте заявку.</p>
-        ) : (
-          <select
-            value={selectedFormId ?? ''}
-            onChange={(e) => handleSelectForm(Number(e.target.value))}
-          >
-            <option value="">— Выберите заявку —</option>
-            {forms.map((f) => (
-              <option key={f.id} value={f.id}>
-                №{f.id} — {f.field_name ?? 'Без направления'}
-              </option>
-            ))}
-          </select>
-        )}
-
-        <button
-          className="new-request-button"
-          onClick={handleGenerate}
-          disabled={!selectedFormId || loading}
-        >
-          {loading ? 'Генерируем…' : 'Сформировать справку'}
-        </button>
-      </div>
-
-      {generated && (
-        <div className="certificate-card">
-          <h2>2. Скачайте справку</h2>
-          <p>Файлы сформированы. Скачайте, подпишите у руководителя и загрузите скан.</p>
-          <div className="certificate-actions">
-            <button className="new-request-button" onClick={handleDownloadPDF}>
-              Скачать PDF
-            </button>
-            <button className="save-draft-button" onClick={handleDownloadDOCX}>
-              Скачать DOCX
-            </button>
-          </div>
-          <div className="certificate-preview">
-            <iframe src={generated.pdfUrl} title="PDF preview" width="100%" height="400" />
-          </div>
-        </div>
-      )}
-
-      {generated && (
-        <div className="certificate-card">
-          <h2>3. Загрузите скан с подписью</h2>
-          <input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={handleScanUpload} />
-          {scanUploaded && (
-            <div className="file-item">✓ Скан загружен. Справка подтверждена.</div>
-          )}
-        </div>
-      )}
+export function AuthorCertificatePage({ onBack, onEdit }: { onBack: () => void; onEdit: (id: number) => void }) {
+  const [forms, setForms] = useState<Form[]>([]);
+  const [selected, setSelected] = useState<Form>();
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState('');
+  async function load(id?: number) {
+    setError('');
+    setSelected(undefined);
+    setBusy(true);
+    try {
+      if (id) {
+        const f = await getForm(id);
+        if (!editable(f)) throw Error('Заявка уже отправлена');
+        setSelected(f);
+      } else setForms((await listMyForms()).filter(editable));
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+  useEffect(() => { load(); }, []);
+  return <div className="certificate-page">
+    <div className="requests-header">
+      <button className="back-button" onClick={onBack}>← Назад</button>
+      <h1>Авторская справка</h1>
     </div>
-  );
+    <div className="certificate-card">
+      <h2>Выберите черновик или возвращённую заявку</h2>
+      {error && <div role="alert">{error} <button className="back-button" onClick={() => load()}>Повторить</button></div>}
+      {busy && !selected && <p>Загрузка…</p>}
+      {!busy && !error && !forms.length && <p>Нет доступных заявок. Сначала сохраните черновик.</p>}
+      {!!forms.length && <select aria-label="Заявка" value={selected?.id ?? ''} disabled={busy}
+        onChange={e => load(Number(e.target.value))}>
+        <option value="">Выберите…</option>
+        {forms.map(f => <option key={f.id} value={f.id}>№{f.id} — {f.title || 'Без названия'}</option>)}
+      </select>}
+      {selected && <button className="save-draft-button" disabled={busy} onClick={() => onEdit(selected.id)}>Продолжить в мастере заявки</button>}
+    </div>
+    {selected && <CertificatePanel key={selected.id} form={selected} onChange={setSelected} busy={busy} setBusy={setBusy} />}
+  </div>;
 }
