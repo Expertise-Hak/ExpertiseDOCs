@@ -1,6 +1,6 @@
 # Экспертиза-Сириус
 
-`backend/` содержит API FastAPI и SQL-миграции PostgreSQL. `frontend/` содержит клиент React, браузерные тесты и отдельный тестовый сервер Express в `frontend/mock-server/`.
+`backend/` содержит API FastAPI и SQL-миграции PostgreSQL. `frontend/` содержит клиент React и браузерные тесты.
 
 ## Деморежим
 
@@ -52,11 +52,6 @@ await (await import('/tests/admin.browser.js')).testAdmin()
 
 Этот сценарий включает проверки автора, секретаря, эксперта, председателя, администратора и валидации. Для отдельного прогона интерфейса откройте новый чистый профиль и выполните `await (await import('/tests/chair-ui.browser.js')).testChairUI(true)`.
 
-Если нужен отдельный Express-сервер для тестирования его исходных маршрутов, скопируйте `frontend/mock-server/.env.example` в `frontend/mock-server/.env`, задайте тестовый `JWT_SECRET`, затем выполните:
-
-```bash
-npm ci --prefix frontend/mock-server
-npm start --prefix frontend/mock-server
-```
+Для проверки адаптивной вёрстки выполните в отдельном чистом профиле `await (await import('/tests/layout.browser.js')).testLayout()`.
 
 [История импорта, проверка Git и данные PostgreSQL](docs/migration.md).

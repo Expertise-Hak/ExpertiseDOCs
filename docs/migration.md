@@ -7,6 +7,8 @@
 | [Backend](https://github.com/Expertise-Hak/backend) | `4d6a249ef3b6b0b1180e8c47032d9999646f8d3b` | `cb2d1be` | `cb2d1be:backend` |
 | [Frontend](https://github.com/Expertise-Hak/frontend) | `4c0152f489136792fc72416294150f1af8879dd1` | `452168c` | `452168c:frontend` |
 
+Во время миграции в исходном frontend появились ещё два коммита. Итоговый HEAD источника `bf67be63798ae41b7152b0ca507eb4f68a6dd5af` включён отдельным слиянием. Оно переносит оригинальное оформление, изменения сценариев секретаря и удаление старого Express-сервера. Исходный HEAD из таблицы остаётся доступен вместе с обоими новыми коммитами.
+
 При импорте backend исходный HEAD стал родителем нового коммита, а оригинальное дерево было вложено под `backend/`. Frontend импортирован через `git subtree add` с исходным HEAD в качестве второго родителя. Оригинальные объекты Git сохраняют хеши, авторов и даты. Перемещения файлов, новые настройки и исправления сделаны последующими коммитами.
 
 ```bash
@@ -14,6 +16,7 @@ backend_head=4d6a249ef3b6b0b1180e8c47032d9999646f8d3b
 frontend_head=4c0152f489136792fc72416294150f1af8879dd1
 git merge-base --is-ancestor "$backend_head" HEAD
 git merge-base --is-ancestor "$frontend_head" HEAD
+git merge-base --is-ancestor bf67be63798ae41b7152b0ca507eb4f68a6dd5af HEAD
 test "$(git rev-parse "$backend_head^{tree}")" = "$(git rev-parse cb2d1be:backend)"
 test "$(git rev-parse "$frontend_head^{tree}")" = "$(git rev-parse 452168c:frontend)"
 git fsck --full
@@ -22,8 +25,8 @@ git fsck --full
 ## Компоненты до миграции
 
 - Backend использовал Python 3.11 в Docker, FastAPI, SQLAlchemy, PostgreSQL 15, JWT и отдельный том для загруженных документов. SQL-скрипты запускались при инициализации PostgreSQL. Отдельных backend-тестов в Git не было.
-- Клиент использовал React 18, TypeScript, Vite 5 и семь браузерных тестовых модулей. Демоданные хранятся в IndexedDB. Исходный Vite проксировал часть запросов к FastAPI, а в клиенте был включён деморежим.
-- Отдельный Express-сервер из репозитория frontend сохранён в `frontend/mock-server/`. Встроенный деморежим React использует собственные данные и стартует автономно.
+- Клиент использовал React 18, TypeScript, Vite 5 и семь браузерных тестовых модулей на момент первого импорта. Демоданные хранятся в IndexedDB. Исходный Vite проксировал часть запросов к FastAPI, а в клиенте был включён деморежим.
+- Отдельный Express-сервер был частью первого импорта. После удаления в исходном frontend его файлы доступны в истории Git. Встроенный деморежим React использует собственные данные и стартует автономно.
 - В исходных репозиториях отсутствовали workflows и настройки деплоя. В monorepo добавлена проверка сборки и запуска через GitHub Actions.
 
 ## База данных
