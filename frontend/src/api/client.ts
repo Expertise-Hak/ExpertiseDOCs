@@ -1,5 +1,5 @@
 const API_BASE = '';
-export const USE_MOCK = true;
+export const USE_MOCK = import.meta.env.VITE_USE_MOCK !== 'false';
 const session = () => USE_MOCK ? sessionStorage : localStorage;
 const TOKEN_KEY = 'expertise_token';
 
