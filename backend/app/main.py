@@ -123,7 +123,7 @@ def refresh_token(data: RefreshRequest, db: Session = Depends(get_db)):
 
 @app.get("/me", response_model=UserOut, tags=["Users"], summary="Профиль текущего пользователя")
 def get_me(current_user: User = Depends(get_current_user)):
-    return UserOut(id=current_user.id, email=current_user.email, role=current_user.role.code)
+    return UserOut(id=current_user.id, full_name=current_user.full_name, email=current_user.email, role=current_user.role.code)
 
 
 @app.patch("/admin/users/{user_id}/role", response_model=UserOut, tags=["Admin"], summary="Изменение роли пользователя (для администраторов)", responses={
@@ -149,7 +149,7 @@ def update_user_role(user_id: int, data: RoleUpdate, db: Session = Depends(get_d
     user.role_id = role.id
     db.commit()
     db.refresh(user)
-    return UserOut(id=user.id, email=user.email, role=role.code)
+    return UserOut(id=user.id, full_name=user.full_name, email=user.email, role=role.code)
 
 @app.patch("/admin/users/{user_id}/status", response_model=UserOut, tags=["Admin"], summary="Блокировка пользователя (для администраторов)", responses={
         201: {
