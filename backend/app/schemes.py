@@ -44,6 +44,18 @@ class RoleUpdate(BaseModel):
     role_name: str
 
 
+class FieldCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+
+    @field_validator('name')
+    @classmethod
+    def normalize_name(cls, value):
+        value = ' '.join(value.split())
+        if not value:
+            raise ValueError('Укажите название направления')
+        return value
+
+
 class UserStatusUpdate(BaseModel):
     status: str
 

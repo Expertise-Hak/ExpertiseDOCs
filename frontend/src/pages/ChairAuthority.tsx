@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { apiRequest } from '../api/client';
 import { DashboardPage } from './DashboardPage';
 import { UserRoster } from './UserRoster';
+import { AdminFields } from './AdminFields';
 
 interface Profile {
   id: number;
@@ -53,6 +54,7 @@ export function ChairAuthority() {
         <button className="save-draft-button" disabled={busy} onClick={() => refresh()}>Обновить</button>
       </div>
       <UserRoster />
+      <AdminFields />
       <h2>Полномочия председателя</h2>
       <p>Выдайте эксперту право быть председателем. Для конкретной заявки председателя выбирает секретарь.</p>
       <label className="form-row">Поиск по ФИО или подразделению
