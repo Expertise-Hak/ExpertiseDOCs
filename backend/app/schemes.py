@@ -56,6 +56,10 @@ class FieldCreate(BaseModel):
         return value
 
 
+class FieldUpdate(BaseModel):
+    is_active: StrictBool
+
+
 class UserStatusUpdate(BaseModel):
     status: str
 

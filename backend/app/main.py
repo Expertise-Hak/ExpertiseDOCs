@@ -24,7 +24,7 @@ from app.tables import (
     FormEvent, AuthorCertificate, CertificateAudit, AuthSession)
 from app.schemes import (
     UserRegister, TokenResponse, RefreshRequest, UserOut,
-    RoleUpdate, FieldCreate, UserLogin, UserStatusUpdate, FormDraftCreate,
+    RoleUpdate, FieldCreate, FieldUpdate, UserLogin, UserStatusUpdate, FormDraftCreate,
     FormDraftUpdate, FormWithdrawal, FormSubmit, FormResponse, FormFileOut,
     ReturnRequest, AssignExperts, CoauthorOut, ReviewSave, ConclusionCreate,
     AuthorCertificateCreate, AuthorCertificateResponse, CertificateSignRequest,
@@ -231,6 +231,18 @@ def create_field(data: FieldCreate, db: Session = Depends(get_db),
         raise HTTPException(409, 'Направление с таким названием уже существует')
     field = Field(name=data.name, code='custom-' + uuid.uuid4().hex, is_active=True)
     db.add(field)
+    db.commit()
+    db.refresh(field)
+    return dict(id=field.id, name=field.name, is_active=field.is_active)
+
+
+@app.patch('/admin/fields/{field_id}', tags=['Admin'])
+def update_field(field_id: int, data: FieldUpdate, db: Session = Depends(get_db),
+                 admin: User = Depends(require_role('admin'))):
+    field = db.query(Field).filter_by(id=field_id).with_for_update().first()
+    if field is None:
+        raise HTTPException(404, 'Направление не найдено')
+    field.is_active = data.is_active
     db.commit()
     db.refresh(field)
     return dict(id=field.id, name=field.name, is_active=field.is_active)

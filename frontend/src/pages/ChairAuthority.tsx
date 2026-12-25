@@ -74,11 +74,12 @@ export function ChairAuthority() {
       {notice && <p role="status" className="sec-notice">{notice}</p>}
       {error && <p role="alert" className="error">{error} Обновите экспертов и повторите действие.</p>}
       {!busy && !error && !rows.length && <p className="empty-state">{search ? 'По вашему запросу экспертов нет. Измените поиск.' : 'Нет активных профилей экспертов.'}</p>}
-      <div className="account-grid">{rows.map(p => <article key={p.id} className="account-card">
+      <div className="account-roster-list">{rows.map(p => <article key={p.id} className="account-card chair-row">
+        <div><h3>{p.full_name}</h3>
+          <p>{p.subdivision || 'Подразделение не указано'}</p></div>
         <span className={'status-badge ' + (p.enabled ? 'tone-success' : 'tone-neutral')}>{p.enabled ? 'Может быть председателем' : 'Эксперт'}</span>
-        <h3>{p.full_name}</h3>
-        <p>{p.subdivision || 'Подразделение не указано'}</p>
-        <button className="save-draft-button" disabled={busy} onClick={() => refresh(p)}>
+        <button className="save-draft-button" disabled={busy} onClick={() => refresh(p)}
+          aria-label={(p.enabled ? 'Отозвать полномочия' : 'Выдать полномочия') + ' — ' + p.full_name}>
           {p.enabled ? 'Отозвать полномочия' : 'Выдать полномочия'}
         </button>
       </article>)}</div>

@@ -29,10 +29,12 @@ function AccountCard({ account, reload }: { account: Account; reload: () => Prom
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
-  return <article className="account-card">
+  return <article className="account-card account-row">
+    <div className="account-identity"><h3>{account.full_name}</h3><p>{account.email}</p></div>
+    <span className="account-role">{account.role ? roles[account.role] : 'Роль не назначена'}</span>
     <span className={'status-badge ' + (account.status === 'active' ? 'tone-success' : 'tone-error')}>{account.status === 'active' ? 'Активен' : 'Заблокирован'}</span>
-    <h3>{account.full_name}</h3><p>{account.email}</p>
     <small>Последний вход: {account.last_login ? new Date(account.last_login).toLocaleString('ru') : 'Не входил'}</small>
+    <details className="account-editor"><summary aria-label={"Изменить доступ — " + account.full_name}>Изменить доступ</summary>
     <div className="account-controls">
       <label className="form-row">Роль
         <select value={role} disabled={busy} onChange={e => setRole(e.target.value as Role)}>
@@ -48,6 +50,7 @@ function AccountCard({ account, reload }: { account: Account; reload: () => Prom
       </button>
     </div>
     {error && <p role="alert" className="error">{error} Обновите запись и повторите действие.</p>}
+    </details>
   </article>;
 }
 
@@ -91,8 +94,8 @@ export function UserRoster() {
       <p className="workspace-count" role="status">Найдено: {rows.length}{rows.length !== accounts.length && ' из ' + accounts.length}</p>
       {!rows.length && <p className="empty-state">{accounts.length ? 'Измените запрос или сбросьте фильтры.' : 'После регистрации пользователи появятся здесь.'}</p>}
       {(search || role || status) && <button className="back-button" onClick={() => { setSearch(''); setRole(''); setStatus(''); }}>Сбросить фильтры</button>}
-      <div className="account-grid">{rows.slice(offset, offset + 15).map(a =>
-        <AccountCard key={a.id} account={a} reload={load} />)}</div>
+      <div className="account-roster-list">{rows.slice(offset, offset + 15).map(a =>
+        <AccountCard key={[a.id, a.role, a.status].join("-")} account={a} reload={load} />)}</div>
       {rows.length > 15 && <nav className="request-actions" aria-label="Страницы пользователей">
         <button className="back-button" disabled={!offset} onClick={() => setPage(page - 1)}>Назад</button>
         <span>{offset + 1}–{Math.min(offset + 15, rows.length)} из {rows.length}</span>
