@@ -10,10 +10,9 @@ env_file="$run_dir/compose.env"
 project="expertise-test-$(openssl rand -hex 8)"
 
 export POSTGRES_USER=postgres POSTGRES_DB=expertise_test
-export POSTGRES_PASSWORD SECRET_KEY FILES_API_KEY
+export POSTGRES_PASSWORD SECRET_KEY
 POSTGRES_PASSWORD=$(openssl rand -hex 32)
 SECRET_KEY=$(openssl rand -hex 32)
-FILES_API_KEY=$(openssl rand -hex 32)
 export S3_BUCKET= S3_ACCESS_KEY= S3_SECRET_KEY=
 export DB_PORT_PUBLISHED=0 BACKEND_PORT_PUBLISHED=0 FRONTEND_PORT_PUBLISHED=0
 unset COMPOSE_PROFILES

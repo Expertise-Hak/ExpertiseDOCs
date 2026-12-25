@@ -20,6 +20,7 @@ install -o root -g root -m 0750 "$src/ops/staging/dev-tip" /usr/local/libexec/ex
 install -o root -g root -m 0750 "$src/ops/staging/staging-deploy" /usr/local/sbin/expertisedocs-staging-deploy
 install -o root -g root -m 0700 "$src/scripts/deploy.sh" "$trusted/scripts/deploy.sh"
 install -o root -g root -m 0600 "$src/docker-compose.yaml" "$src/docker-compose.deploy.yaml" "$src/.env" "$trusted/"
+install -D -o root -g root -m 0755 "$src/frontend/nginx/19-upload-limit.envsh" "$trusted/frontend/nginx/19-upload-limit.envsh"
 cp -R "$src/nginx" "$trusted/"
 chown -R root:root "$trusted/nginx"
 chmod -R go-w "$trusted/nginx"
@@ -51,6 +52,8 @@ curl -fsS https://dev.myfavteam.ru/openapi.json -o /dev/null
 ```
 
 После перехода администратор обслуживает проект из доверенного каталога с тем же `COMPOSE_PROJECT_NAME`. Обновляйте копии скриптов, Compose, настроек Nginx и `.env` после отдельного просмотра и проверки изменений. GitHub Actions не копирует эти файлы и не обновляет рабочую копию на VPS. Разрешение на push в dev и публикацию образов остаётся частью доверенной границы приложения. Контейнер API по-прежнему имеет штатный доступ к БД и uploads.
+
+Для файлового API S3 обновите Compose, шаблоны Nginx и скрипт `19-upload-limit.envsh` в доверенном каталоге. В `.env` задайте настройки S3 и предел `MAX_UPLOAD_SIZE_MIB`. После изменения предела пересоздайте API, frontend и внешний Nginx. При обычном reload Nginx не применяет новые значения из окружения.
 
 ## 2. Проверить HEAD публичной ветки dev по HTTPS
 
