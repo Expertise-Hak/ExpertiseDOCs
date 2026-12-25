@@ -49,6 +49,7 @@ class UserStatusUpdate(BaseModel):
 
 
 class CoauthorIn(BaseModel):
+    student: StrictBool = False
     id: int | None = None
     full_name: str = Field(min_length=2, max_length=255)
     organization: str = Field(default='', max_length=255)
@@ -56,6 +57,7 @@ class CoauthorIn(BaseModel):
 
 
 class CoauthorOut(BaseModel):
+    student: StrictBool = False
     id: int
     full_name: str = Field(min_length=2, max_length=255)
     organization: str = Field(default='', max_length=255)
@@ -63,6 +65,10 @@ class CoauthorOut(BaseModel):
 
 
 class FormDraftCreate(BaseModel):
+    student: StrictBool = False
+    contact: EmailStr | None = Field(default=None, max_length=254)
+    supervisor: str = Field(default="", max_length=255)
+    russian_title: str = Field(default="", max_length=1000)
     type: str | None = Field(default=None, max_length=100)
     title: str | None = Field(default=None, max_length=1000)
     author_organization: str | None = Field(default=None, max_length=500)
@@ -106,6 +112,11 @@ class FormEventOut(BaseModel):
 
 
 class FormResponse(BaseModel):
+    student: bool | None = None
+    contact: str | None = None
+    supervisor: str | None = None
+    russian_title: str | None = None
+    invalidated_through: int = 0
     id: int
     author_id: int
     author_name: str

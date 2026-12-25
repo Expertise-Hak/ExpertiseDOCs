@@ -54,10 +54,10 @@ async function withCertificates(form: Form): Promise<Form> {
     pdf: c.pdf_file_id, docx: c.docx_file_id, signed_by: c.signed_by_name ?? undefined,
     signed_at: c.signed_at ?? undefined,
     scan: c.scan_file_id ? { id: c.scan_file_id, name: scanName(c) } : undefined,
-    valid: i === versions.length - 1 && c.title.trim() === form.title?.trim() &&
+    valid: c.version > (form.invalidated_through ?? 0) && i === versions.length - 1 && c.title.trim() === form.title?.trim() &&
       c.material_type === wireType(form.type) && Number(c.print_sheets) === Number(form.print_sheets),
   }));
-  return { ...adaptForm(form), certificates, russian_title: versions[versions.length - 1]?.russian_title ?? '' };
+  return { ...adaptForm(form), certificates, russian_title: form.russian_title ?? versions[versions.length - 1]?.russian_title ?? '' };
 }
 
 function wireDraft(d: FormDraft) {
@@ -78,8 +78,11 @@ function wireDraft(d: FormDraft) {
     print_sheets: d.print_sheets || null, editor: d.editor || null,
     publication_date: d.publication_date || null, publication_place: d.publication_place,
     first_disclosure_date: d.first_disclosure_date || null,
-    coauthors: d.coauthors.map(({ full_name, organization, work_position }) =>
-      ({ full_name, organization, work_position })),
+    contact: d.contact.trim() || null, student: d.student,
+    supervisor: allStudents(d) ? d.supervisor.trim() : '',
+    russian_title: d.language === 'ru' ? '' : d.russian_title.trim(),
+    coauthors: d.coauthors.map(({ full_name, organization, work_position, student }) =>
+      ({ full_name, organization, work_position, student: !!student })),
   };
 }
 

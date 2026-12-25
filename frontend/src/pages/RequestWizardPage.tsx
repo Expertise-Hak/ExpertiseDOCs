@@ -107,11 +107,8 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
     catch (e) { setError((e as Error).message); }
     finally { running.current = false; setBusy(false); }
   }
-  // These author inputs have no draft fields on the main server yet.
   function applyResponse(item: Form) {
-    if (USE_MOCK) { setForm(item); return; }
-    setForm({ ...item, student: data.student, supervisor: data.supervisor, contact: data.contact,
-      russian_title: data.russian_title, coauthors: data.coauthors });
+    setForm(item);
   }
   const fields = directions.status === 'ready' ? directions.items : [];
   const selectedField = fields.some(f => f.name === data.field) ? data.field : '';
@@ -121,7 +118,7 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
       : keepField && !USE_MOCK ? await patchDraft(form.id, data, true)
       : await updateForm(form.id, data, form.revision);
     applyResponse(saved);
-    if (USE_MOCK) setData(draftOf(saved));
+    setData(draftOf(saved));
     onSaved(saved.id);
     return saved;
   }
@@ -215,7 +212,6 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
         </li>;
       })}
     </ol>
-    {!USE_MOCK && step === 0 && <p className="hint-text">Контакт, сведения об обучающихся и перевод названия не сохраняются сервером в черновике. При повторном открытии проверьте эти поля.</p>}
     <fieldset disabled={busy} className="wizard-content">
       {step === 0 && <div className="wizard-panel">
         <h2>Сведения о материале</h2>
@@ -282,7 +278,7 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
             field={disclosure} value={data.first_disclosure_date} onChange={v => set('first_disclosure_date', v)} />
         </div>
         <small className="hint-text">
-          {!dateError(date) && 'Осталось рабочих дней: ' + days + '. '}До первого раскрытия нужно не менее 15 рабочих дней. В демо считаются дни с понедельника по пятницу.
+          {!dateError(date) && 'Осталось рабочих дней: ' + days + '. '}До первого раскрытия нужно не менее 15 рабочих дней. Учитываются дни с понедельника по пятницу.
         </small>
         <h2 ref={authorsHeading} tabIndex={-1}>Автор и соавторы</h2>
         <div className="summary"><p>{author}</p><p>{data.author_organization}</p>{foreign && <p>{AFFILIATION_EN}</p>}</div>

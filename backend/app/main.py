@@ -15,7 +15,7 @@ from app.database import get_db
 from app.files import router as s3_files_router
 from app.upload_limits import MIB, UploadLimitRoute, max_upload_size_mib, validate_file_size
 from app.tables import (
-    Base, User, Role, UserStatus, Form,
+    Base, User, Role, UserStatus, Form, AuthorDetails,
     FormStatus, Field, Coauthor, StoredFile,
     FileType, FormReturn, Expert, ExpertStatus, FormAssignment,
     ReturnReason, AssignmentStatus, ReviewOption, ExpertReview,
@@ -330,7 +330,9 @@ def form_status_message(db: Session, form: Form) -> str:
     return form.status.value
 
 
-def serialize_form(db: Session, form: Form, include_history: bool = True) -> dict:
+def serialize_form(db: Session, form: Form, include_history: bool = True, *, author_details=False) -> dict:
+    details = db.get(AuthorDetails, form.id) if author_details else None
+    students = set(details.student_coauthors) if details else set()
     coauthor_ids = form.coauthors_id or []
     file_ids = form.files_id or []
     coauthors_by_id = {}
@@ -350,7 +352,7 @@ def serialize_form(db: Session, form: Form, include_history: bool = True) -> dic
     actions = available_form_actions(form)
     if form.status in (FormStatus.DRAFT, FormStatus.REJECTED):
         latest_certificate = db.query(AuthorCertificate).filter(AuthorCertificate.form_id == form.id).order_by(AuthorCertificate.version.desc()).first()
-        if latest_certificate and (
+        if latest_certificate and (not details or latest_certificate.version > details.invalidated_through) and (
             latest_certificate.title.strip() == (form.title or "").strip()
             and latest_certificate.material_type == normalize_material_type(form.type)
             and form.print_sheets is not None
@@ -395,7 +397,9 @@ def serialize_form(db: Session, form: Form, include_history: bool = True) -> dic
         "print_sheets": form.print_sheets,
         "field_id": form.field_id,
         "field_name": form.field.name if form.field else None,
-        "coauthors": [CoauthorOut(id=item.id, full_name=item.full_name, organization=item.organization, work_position=item.work_position).model_dump() for item in coauthors],
+        **(dict(student=details.student, contact=details.contact, supervisor=details.supervisor,
+                russian_title=details.russian_title, invalidated_through=details.invalidated_through) if details else {}),
+        "coauthors": [CoauthorOut(student=item.id in students, id=item.id, full_name=item.full_name, organization=item.organization, work_position=item.work_position).model_dump() for item in coauthors],
         "files": [FormFileOut(id=item.id, name=item.name, type=item.type.value, size=item.size, checksum=item.checksum).model_dump() for item in files],
         "created_at": form.created_at,
         "updated_at": form.updated_at,
@@ -411,6 +415,25 @@ def load_form_query(db):
 
 
 def apply_form_data(db: Session, form: Form, data: FormDraftCreate, partial: bool = False) -> None:
+    details = db.get(AuthorDetails, form.id)
+    if details is None:
+        details = AuthorDetails(form_id=form.id, student=False, student_coauthors=[],
+                                supervisor="", russian_title="", invalidated_through=0)
+        db.add(details)
+
+    def certificate_fields():
+        return (form.title, form.type, form.author_organization, form.language, form.print_sheets,
+                form.publication_place, form.publication_date, form.first_disclosure_date,
+                tuple(form.coauthors_id or []), details.student, tuple(details.student_coauthors),
+                details.supervisor, details.russian_title)
+
+    previous = certificate_fields()
+    for key in ("student", "contact", "supervisor", "russian_title"):
+        if key in data.model_fields_set:
+            value = getattr(data, key)
+            setattr(details, key, value.strip() if isinstance(value, str) else value)
+    if details.contact and not details.student and not details.contact.lower().endswith("@sirius.ru"):
+        raise HTTPException(422, "Для работника укажите контакт @sirius.ru")
     scalar_fields = (
         "type", "title", "author_organization", "editor",
         "language", "direction", "publication_place", "publication_date",
@@ -429,6 +452,7 @@ def apply_form_data(db: Session, form: Form, data: FormDraftCreate, partial: boo
             form.field_id = selected_field.id
     if not partial or "coauthors" in data.model_fields_set:
         coauthor_ids: list[int] = []
+        students: list[int] = []
         for item in data.coauthors:
             if item.id is not None:
                 if item.id not in (form.coauthors_id or []):
@@ -449,9 +473,17 @@ def apply_form_data(db: Session, form: Form, data: FormDraftCreate, partial: boo
                     coauthor = Coauthor(full_name=item.full_name, organization=item.organization, work_position=item.work_position)
                     db.add(coauthor)
                     db.flush()
-            if coauthor.id not in coauthor_ids:
-                coauthor_ids.append(coauthor.id)
+            if coauthor.id in coauthor_ids:
+                raise HTTPException(422, "Соавтор указан дважды")
+            coauthor_ids.append(coauthor.id)
+            if item.student or ("student" not in item.model_fields_set and coauthor.id in details.student_coauthors):
+                students.append(coauthor.id)
         form.coauthors_id = coauthor_ids
+        details.student_coauthors = students
+    if partial and previous != certificate_fields():
+        latest_version = db.query(func.max(AuthorCertificate.version)).filter_by(form_id=form.id).scalar()
+        if latest_version:
+            details.invalidated_through = latest_version
     if not partial or "file_ids" in data.model_fields_set:
         file_ids = list(dict.fromkeys(data.file_ids))
         found = (db.query(StoredFile).filter(StoredFile.id.in_(file_ids), StoredFile.uploaded_by == form.author_id).all() if file_ids else [])
@@ -601,7 +633,7 @@ def create_form(data: FormDraftCreate, db: Session = Depends(get_db), user: User
         db.rollback()
         raise
     form = load_form_query(db).filter(Form.id == form.id).first()
-    return serialize_form(db, form)
+    return serialize_form(db, form, author_details=True)
 
 
 @app.get('/forms', response_model=list[FormResponse], tags=['Author'], summary='Мои заявки')
@@ -637,7 +669,7 @@ def get_my_form(form_id: int, db: Session = Depends(get_db), user: User = Depend
     form = load_form_query(db).filter(Form.id == form_id, Form.author_id == user.id).first()
     if form is None:
         raise HTTPException(404, "Заявка не найдена")
-    return serialize_form(db, form)
+    return serialize_form(db, form, author_details=True)
 
 
 @app.get('/forms/{form_id}/history', tags=['Author'], summary='История заявки и комментарии')
@@ -675,7 +707,7 @@ def update_form(form_id: int, data: FormDraftUpdate, db: Session = Depends(get_d
         db.rollback()
         raise
     form = load_form_query(db).filter(Form.id == form_id).first()
-    return serialize_form(db, form)
+    return serialize_form(db, form, author_details=True)
 
 
 @app.post('/forms/{form_id}/submit', response_model=FormResponse, tags=['Author'], summary='Отправить заявку секретарю')
@@ -710,8 +742,14 @@ def submit_form(form_id: int, data: FormSubmit, db: Session = Depends(get_db), u
     if not is_russian_language(form.language) and not any(item.type == FileType.ABSTRACT for item in attached_files):
         missing.append("реферат на русском языке")
     latest_certificate = db.query(AuthorCertificate).filter(AuthorCertificate.form_id == form.id).order_by(AuthorCertificate.version.desc()).first()
+    details = db.get(AuthorDetails, form.id)
+    if not details or not details.contact:
+        missing.append("контактный email автора")
+    if form.first_disclosure_date and form.publication_date and form.first_disclosure_date > form.publication_date:
+        missing.append("дата первого раскрытия не позже публикации")
     signed_certificate_exists = bool(
-        latest_certificate
+        latest_certificate and details and latest_certificate.version > details.invalidated_through
+        and certificate_matches_authors(form, details, latest_certificate)
         and latest_certificate.signed_at is not None
         and latest_certificate.scan_file_id is not None
         and latest_certificate.title.strip() == (form.title or "").strip()
@@ -745,7 +783,7 @@ def submit_form(form_id: int, data: FormSubmit, db: Session = Depends(get_db), u
         db.rollback()
         raise
     form = load_form_query(db).filter(Form.id == form_id).first()
-    return serialize_form(db, form)
+    return serialize_form(db, form, author_details=True)
 
 
 @upload_router.post('/files', status_code=201, tags=['Author'], summary='Загрузить и проверить файл заявки')
@@ -839,11 +877,30 @@ def my_form_returns(form_id: int, db: Session = Depends(get_db), user: User = De
         for item in db.query(FormReturn).filter(FormReturn.form_id == form.id).order_by(FormReturn.created_at.desc()).all()]
 
 
+def certificate_matches_authors(form, details, certificate):
+    students = details.student and set(details.student_coauthors) == set(form.coauthors_id or [])
+    if certificate.all_authors_are_students != students:
+        return False
+    if students and (len(details.supervisor.split()) < 2 or
+                     (certificate.supervisor_full_name or "").strip() != details.supervisor):
+        return False
+    return is_russian_language(form.language) or (
+        bool(details.russian_title) and (certificate.russian_title or "").strip() == details.russian_title
+    )
+
+
+def certificate_form(db, form_id, user_id):
+    form = db.query(Form).filter_by(id=form_id, author_id=user_id).with_for_update(of=Form).first()
+    if not form:
+        raise HTTPException(404, "Заявка не найдена")
+    if form.status not in (FormStatus.DRAFT, FormStatus.REJECTED):
+        raise HTTPException(409, "Заявка уже отправлена")
+    return form
+
+
 @app.post('/forms/{form_id}/certificate', response_model=AuthorCertificateResponse, status_code=201, tags=['Author'], summary='Сформировать авторскую справку PDF и DOCX')
 def create_author_certificate(form_id: int, data: AuthorCertificateCreate, db: Session = Depends(get_db), user: User = Depends(require_role('author')),):
-    form = get_owned_form(db, form_id, user.id)
-    if form.status not in (FormStatus.DRAFT, FormStatus.REJECTED):
-        raise HTTPException(409, "Сформировать справку можно до отправки заявки или после возврата")
+    form = certificate_form(db, form_id, user.id)
     requested_type = normalize_material_type(data.material_type)
     form_type = normalize_material_type(form.type)
     if not requested_type or requested_type != form_type:
@@ -857,6 +914,9 @@ def create_author_certificate(form_id: int, data: AuthorCertificateCreate, db: S
     if data.all_authors_are_students and not (data.supervisor_full_name or "").strip():
         raise HTTPException(422, "Для обучающихся необходимо указать научного руководителя")
 
+    details = db.get(AuthorDetails, form_id)
+    if details and not certificate_matches_authors(form, details, data):
+        raise HTTPException(422, "Сверьте перевод названия и сведения об обучающихся с заявкой")
     coauthor_ids = form.coauthors_id or []
     coauthors = db.query(Coauthor).filter(Coauthor.id.in_(coauthor_ids)).all() if coauthor_ids else []
     started_at = perf_counter()
@@ -911,13 +971,19 @@ def list_author_certificates(form_id: int, db: Session = Depends(get_db), user: 
 
 @app.post('/forms/{form_id}/certificate/{certificate_id}/sign', response_model=AuthorCertificateResponse, tags=['Author'], summary='Зафиксировать подписание авторской справки')
 def sign_author_certificate(form_id: int, certificate_id: int, data: CertificateSignRequest, db: Session = Depends(get_db), user: User = Depends(require_role('author')),):
-    get_owned_form(db, form_id, user.id)
+    form = certificate_form(db, form_id, user.id)
     certificate = db.query(AuthorCertificate).filter(AuthorCertificate.id == certificate_id, AuthorCertificate.form_id == form_id,).first()
     if certificate is None:
         raise HTTPException(404, "Авторская справка не найдена")
+    details = db.get(AuthorDetails, form_id)
+    latest = db.query(func.max(AuthorCertificate.version)).filter_by(form_id=form_id).scalar()
+    if certificate.version != latest or (details and certificate.version <= details.invalidated_through):
+        raise HTTPException(409, "Сформируйте и используйте актуальную справку")
     if certificate.signed_at is not None:
         raise HTTPException(409, "Подписание уже зафиксировано")
     supervisor = (data.supervisor_full_name or certificate.supervisor_full_name or "").strip()
+    if supervisor != (certificate.supervisor_full_name or "").strip():
+        raise HTTPException(409, "Изменился руководитель. Сформируйте новую справку")
     if certificate.all_authors_are_students and not supervisor:
         raise HTTPException(422, "Необходимо указать научного руководителя")
     now = datetime.now(timezone.utc)
@@ -936,7 +1002,6 @@ def sign_author_certificate(form_id: int, certificate_id: int, data: Certificate
         details=json.dumps(details, ensure_ascii=False),
         created_at=now,
     ))
-    form = get_owned_form(db, form_id, user.id)
     record_form_event(db, form, user.id, "certificate_signed", form.status, form.status, f"Подписана авторская справка, версия {certificate.version}")
     db.commit()
     db.refresh(certificate)
@@ -945,10 +1010,14 @@ def sign_author_certificate(form_id: int, certificate_id: int, data: Certificate
 
 @upload_router.post('/forms/{form_id}/certificate/{certificate_id}/scan', response_model=AuthorCertificateResponse, tags=['Author'], summary='Загрузить скан подписанной авторской справки')
 async def upload_author_certificate_scan(form_id: int, certificate_id: int, file: UploadFile = File(...), db: Session = Depends(get_db), user: User = Depends(require_role('author')),):
-    form = get_owned_form(db, form_id, user.id)
+    form = certificate_form(db, form_id, user.id)
     certificate = db.query(AuthorCertificate).filter(AuthorCertificate.id == certificate_id, AuthorCertificate.form_id == form_id,).first()
     if certificate is None:
         raise HTTPException(404, "Авторская справка не найдена")
+    details = db.get(AuthorDetails, form_id)
+    latest = db.query(func.max(AuthorCertificate.version)).filter_by(form_id=form_id).scalar()
+    if certificate.version != latest or (details and certificate.version <= details.invalidated_through):
+        raise HTTPException(409, "Сформируйте и используйте актуальную справку")
     if certificate.signed_at is None:
         raise HTTPException(409, "Сначала зафиксируйте подписание справки")
     if certificate.scan_file_id is not None:
@@ -1097,7 +1166,7 @@ def secretary_form_detail(form_id: int, db: Session = Depends(get_db), user: Use
         AuthorCertificate.form_id == form.id, CertificateAudit.event == "intake"
     ).order_by(CertificateAudit.id).all()
     fields = db.query(Field).filter_by(is_active=True).order_by(Field.name).all() if form.status == FormStatus.ACCEPTED else []
-    return dict(serialize_form(db, form), version=len(submissions),
+    return dict(serialize_form(db, form, author_details=True), version=len(submissions),
                 selection=commission_selection(db, form),
                 route=confirmed_route(db, form), event_id=latest_event_id(db, form.id),
                 active_fields=[dict(id=f.id, name=f.name, code=f.code) for f in fields],

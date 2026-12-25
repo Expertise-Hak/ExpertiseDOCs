@@ -42,6 +42,16 @@ test('registration, denied login, author login and persistent draft through Ngin
   await page.getByRole('searchbox', { name: 'Поиск по заявкам' }).fill(`№ ${id}`);
   await page.getByRole('button', { name: `Продолжить черновик №${id}` }).click();
   await expect(page.getByPlaceholder('Название материала')).toHaveValue(title);
+  await page.getByLabel('Я обучающийся').check();
+  await page.locator('.wizard-page input[type=email]').fill(email);
+  await page.getByLabel('ФИО научного руководителя').fill('Учебный Руководитель');
+  await page.getByRole('button', { name: 'Сохранить черновик' }).click();
+  await expect(page.getByText('Изменения в заявке №' + id + ' сохранены')).toBeVisible();
+  await page.reload();
+  await page.getByRole('button', { name: `Продолжить черновик №${id}` }).click();
+  await expect(page.getByLabel('Я обучающийся')).toBeChecked();
+  await expect(page.locator('.wizard-page input[type=email]')).toHaveValue(email);
+  await expect(page.getByLabel('ФИО научного руководителя')).toHaveValue('Учебный Руководитель');
   await page.getByRole('button', { name: 'Назад к заявкам' }).click();
   await page.getByRole('button', { name: new RegExp(title) }).click();
   await expect(page.getByRole('heading', { name: new RegExp(title) })).toBeVisible();
