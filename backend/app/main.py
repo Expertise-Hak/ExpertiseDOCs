@@ -27,7 +27,7 @@ from app.schemes import (
     FormDraftUpdate, FormSubmit, FormResponse, FormFileOut,
     ReturnRequest, AssignExperts, CoauthorOut, ReviewSave, ConclusionCreate,
     AuthorCertificateCreate, AuthorCertificateResponse, CertificateSignRequest,
-    CertificateCheckRequest)
+    CertificateCheckRequest, IntakeCheck, SecretaryCard)
 from app.auth import (
     hash_password, verify_password, start_session, session_tokens, read_session_token,
     get_current_user, require_role, security)
@@ -523,7 +523,7 @@ def serialize_certificate(db: Session, certificate: AuthorCertificate) -> dict:
                 "details": item.details,
                 "created_at": item.created_at,
             }
-            for item in audit
+            for item in audit if item.event != "intake"
         ],
     }
 
@@ -987,24 +987,76 @@ def secretary_forms(status_filter: FormStatus | None = Query(default=None, alias
     return [serialize_form(db, item, include_history=False) for item in forms]
 
 
-@app.get('/secretary/forms/{form_id}', response_model=FormResponse, tags=['Secretary'], summary='Карточка заявки секретаря')
+def intake_context(db: Session, form: Form):
+    submissions = db.query(FormEvent.id).filter(
+        FormEvent.form_id == form.id, FormEvent.action.in_(("submitted", "resubmitted"))
+    ).order_by(FormEvent.id).all()
+    certificate = db.query(AuthorCertificate).filter_by(form_id=form.id).order_by(
+        AuthorCertificate.version.desc()).first()
+    return submissions, certificate
+
+
+@app.get('/secretary/forms/{form_id}', response_model=SecretaryCard, tags=['Secretary'])
 def secretary_form_detail(form_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
-    return serialize_form(db, get_secretary_form(db, form_id))
+    form = get_secretary_form(db, form_id)
+    submissions, cert = intake_context(db, form)
+    inspections = db.query(CertificateAudit).join(AuthorCertificate).filter(
+        AuthorCertificate.form_id == form.id, CertificateAudit.event == "intake"
+    ).order_by(CertificateAudit.id).all()
+    return dict(serialize_form(db, form), version=len(submissions),
+                submission_id=submissions[-1].id if submissions else None,
+                certificate=serialize_certificate(db, cert) if cert else None,
+                inspections=[dict(json.loads(row.details), at=row.created_at, by=row.actor_id)
+                             for row in inspections])
 
 
-@app.post('/secretary/forms/{form_id}/accept', response_model=FormResponse, tags=['Secretary'], summary='Принять заявку в работу')
-def accept_form(form_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
-    form = load_form_query(db).filter(Form.id == form_id).with_for_update(of=Form).first()
+def inspect_submission(db: Session, form_id: int, data: IntakeCheck | None, user: User, accept: bool):
+    form = db.query(Form).filter(Form.id == form_id).with_for_update(of=Form).first()
     if form is None:
-        raise HTTPException(404, 'Заявка не найдена')
-    if form.status != FormStatus.SUBMITTED:
-        raise HTTPException(409, 'Можно принять только заявку на проверке')
-    old_status = form.status
-    form.status = FormStatus.ACCEPTED;
-    form.updated_at = datetime.now(timezone.utc);
-    record_form_event(db, form, user.id, "accepted", old_status, FormStatus.ACCEPTED)
+        raise HTTPException(404, "Заявка не найдена")
+    if form.status not in (FormStatus.SUBMITTED, FormStatus.VALUES_CHECK):
+        raise HTTPException(409, "Заявка уже не на проверке")
+    submissions, cert = intake_context(db, form)
+    if not data or not submissions or not cert or cert.id != data.certificate_id or submissions[-1].id != data.submission_id:
+        raise HTTPException(409, "Обновите карточку и проверьте текущий комплект")
+    required = {"word", "scan", "title", "format", "people", "affiliation"}
+    foreign = not is_russian_language(form.language)
+    if foreign:
+        required.add("abstract")
+    if cert.all_authors_are_students:
+        required.add("students")
+    if data.marks.keys() - required:
+        raise HTTPException(422, "Неизвестный пункт проверки")
+    if accept:
+        files = db.query(StoredFile).filter(StoredFile.id.in_(form.files_id or []),
+                                            StoredFile.uploaded_by == form.author_id).all()
+        kinds = {item.type for item in files}
+        if (not form.submitted_at or not cert.signed_at or not cert.scan_file_id
+                or cert.signed_by != form.author_id or cert.title.strip() != (form.title or "").strip()
+                or cert.material_type != normalize_material_type(form.type) or cert.print_sheets != form.print_sheets
+                or len(files) != len(set(form.files_id or [])) or FileType.MATERIAL not in kinds
+                or (foreign and (FileType.ABSTRACT not in kinds or not (cert.russian_title or "").strip()))
+                or not all(data.marks.get(key) for key in required)):
+            raise HTTPException(409, "Проверьте комплект документов и заполните чек-лист")
+    db.add(CertificateAudit(certificate_id=cert.id, actor_id=user.id, event="intake",
+                            details=json.dumps(dict(data.model_dump(), version=len(submissions)), ensure_ascii=False)))
+    old = form.status
+    if accept:
+        form.status = FormStatus.ACCEPTED
+    form.updated_at = datetime.now(timezone.utc)
+    record_form_event(db, form, user.id, "accepted" if accept else "certificate_checked", old, form.status)
     db.commit()
-    return serialize_form(db, load_form_query(db).filter(Form.id == form_id).first())
+    return secretary_form_detail(form_id, db, user)
+
+
+@app.post('/secretary/forms/{form_id}/inspection', response_model=SecretaryCard, tags=['Secretary'])
+def save_inspection(form_id: int, data: IntakeCheck, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
+    return inspect_submission(db, form_id, data, user, False)
+
+
+@app.post('/secretary/forms/{form_id}/accept', response_model=SecretaryCard, tags=['Secretary'])
+def accept_form(form_id: int, data: IntakeCheck | None = None, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
+    return inspect_submission(db, form_id, data, user, True)
 
 
 @app.post('/secretary/forms/{form_id}/return', response_model=FormResponse, tags=['Secretary'], summary='Вернуть заявку автору с причиной')

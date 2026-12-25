@@ -159,6 +159,18 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
         assert secretary_file.headers["cache-control"] == "no-store"
         assert client.get(submitted_file, headers=admin).status_code == 403
     assert client.patch(path, json={"title": "Изменение"}, headers=author).status_code == 409
+    card = checked(client.get(office_path, headers=office))
+    assert card["certificate"]["id"] == cert["id"]
+    inspection = dict(submission_id=card["submission_id"], certificate_id=cert["id"],
+                      marks={"word": True}, originals=False, note="Внутренняя отметка")
+    saved = checked(client.post(office_path + "/inspection", json=inspection, headers=office))
+    assert saved["inspections"][-1]["note"] == inspection["note"]
+    for url in (path, path + "/certificate"):
+        response = client.get(url, headers=author)
+        assert response.status_code == 200 and inspection["note"] not in response.text
+    assert client.post(office_path + "/inspection", json=inspection, headers=author).status_code == 403
+    assert client.post(office_path + "/inspection", json={**inspection, "marks": {"word": "false"}}, headers=office).status_code == 422
+    assert client.post(office_path + "/accept", json=inspection, headers=office).status_code == 409
     reason = "Нужно уточнить место публикации"
     assert checked(client.post(office_path + "/return", json={"reason": reason}, headers=office))["status"] == "rejected"
     assert checked(client.get(path + "/returns", headers=author))[0]["reason"] == reason
@@ -174,7 +186,14 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
     assert any(event["action"] == "returned" and event["comment"] == reason
                for event in resubmitted["history"])
     assert [row["id"] for row in checked(client.get("/secretary/forms", headers=office))] == [draft["id"]]
-    assert checked(client.post(office_path + "/accept", headers=office))["status"] == "accepted"
+    inspection["marks"] = dict.fromkeys(("word", "scan", "title", "format", "people", "affiliation"), True)
+    assert client.post(office_path + "/accept", json=inspection, headers=office).status_code == 409
+    current = checked(client.get(office_path, headers=office))
+    assert current["version"] == 2
+    inspection["submission_id"] = current["submission_id"]
+    assert client.post(office_path + "/accept", headers=office).status_code == 409
+    assert checked(client.post(office_path + "/accept", json=inspection, headers=office))["status"] == "accepted"
+    assert client.post(office_path + "/accept", json=inspection, headers=office).status_code == 409
     assert client.post(office_path + "/assign", json={"expert_ids": [0]}, headers=office).status_code == 422
     assert checked(client.post(office_path + "/assign", json={"expert_ids": [expert.id]},
                                headers=office))["assigned_expert_ids"] == [expert.id]
