@@ -1098,6 +1098,7 @@ def secretary_form_detail(form_id: int, db: Session = Depends(get_db), user: Use
     ).order_by(CertificateAudit.id).all()
     fields = db.query(Field).filter_by(is_active=True).order_by(Field.name).all() if form.status == FormStatus.ACCEPTED else []
     return dict(serialize_form(db, form), version=len(submissions),
+                selection=commission_selection(db, form),
                 route=confirmed_route(db, form), event_id=latest_event_id(db, form.id),
                 active_fields=[dict(id=f.id, name=f.name, code=f.code) for f in fields],
                 submission_id=submissions[-1].id if submissions else None,
@@ -1193,6 +1194,47 @@ def commission_limits(route: str) -> tuple[int, int]:
     raise HTTPException(503, "Проверьте настройки состава и кворума комиссии")
 
 
+def conflict_names(db: Session, form: Form):
+    def normalized_name(value):
+        return " ".join((value or "").casefold().split())
+
+    coauthors = db.query(Coauthor).filter(Coauthor.id.in_(form.coauthors_id or [])).all()
+    excluded_names = {normalized_name(form.author.full_name), normalized_name(form.editor)}
+    excluded_names.update(normalized_name(coauthor.full_name) for coauthor in coauthors)
+    excluded_names.discard("")
+    return excluded_names
+
+
+def conflicted(item: Expert, author_id: int, names: set[str]):
+    return item.user_id == author_id or any(
+        " ".join(name.casefold().split()) in names for name in (item.full_name, item.user.full_name)
+    )
+
+
+def commission_selection(db: Session, form: Form):
+    if form.status != FormStatus.ACCEPTED or not form.field or not form.field.is_active:
+        return None
+    route = confirmed_route(db, form)
+    if route != ROUTE_EVENTS[route_event(form.field)]:
+        return None
+    minimum, quorum = commission_limits(route)
+    excluded = conflict_names(db, form)
+    chairs = set(db.execute(text("""
+        SELECT user_id FROM (
+            SELECT DISTINCT ON (user_id) user_id, enabled FROM chair_authority_events
+            ORDER BY user_id, id DESC
+        ) current_grants WHERE enabled
+    """)).scalars())
+    rows = (db.query(Expert).join(Expert.user).join(User.role).options(joinedload(Expert.user))
+            .filter(Expert.fields.any(form.field_id), User.status == UserStatus.ACTIVE, Role.code == "expert")
+            .order_by(Expert.load, Expert.id).all())
+    substitutes = {e.substitute for e in rows if e.status in (ExpertStatus.VACATION, ExpertStatus.BUSINESS_TRIP)}
+    candidates = [dict(id=e.id, name=e.user.full_name, chair=e.user_id in chairs, substitute=e.id in substitutes)
+                  for e in rows if e.status == ExpertStatus.AVAILABLE and not conflicted(e, form.author_id, excluded)]
+    candidates.sort(key=lambda e: not e["substitute"])
+    return dict(minimum=minimum, quorum=quorum, candidates=candidates)
+
+
 @app.post('/secretary/forms/{form_id}/assign', tags=['Secretary'], summary='Назначить экспертов')
 def assign_experts(form_id: int, data: AssignExperts, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
     form = db.query(Form).filter(Form.id == form_id).with_for_update(of=Form).first()
@@ -1205,7 +1247,11 @@ def assign_experts(form_id: int, data: AssignExperts, db: Session = Depends(get_
                 FormAssignment.form_id == form_id, FormAssignment.status == AssignmentStatus.ACTIVE
             )
         }
-        if active_ids == set(expert_ids):
+        previous_chair = db.execute(text("""
+            SELECT e.id FROM form_commissions c JOIN chair_authority_events a ON a.id = c.chair_authority_id
+            JOIN experts e ON e.user_id = a.user_id WHERE c.form_id = :fid
+        """), {"fid": form_id}).scalar()
+        if active_ids == set(expert_ids) and previous_chair == data.chair_id:
             return {"form_id": form_id, "assigned_expert_ids": expert_ids}
         raise HTTPException(409, "Изменение состава требует отдельного решения")
     if form.status != FormStatus.ACCEPTED:
@@ -1227,21 +1273,26 @@ def assign_experts(form_id: int, data: AssignExperts, db: Session = Depends(get_
            or item.user.role.code != "expert" for item in experts):
         raise HTTPException(409, "Назначать можно только доступных экспертов с активной учётной записью")
 
-    def normalized_name(value):
-        return " ".join((value or "").casefold().split())
-
-    coauthors = db.query(Coauthor).filter(Coauthor.id.in_(form.coauthors_id or [])).all()
-    excluded_names = {normalized_name(form.author.full_name), normalized_name(form.editor)}
-    excluded_names.update(normalized_name(coauthor.full_name) for coauthor in coauthors)
-    excluded_names.discard("")
-    if any(item.user_id == form.author_id or normalized_name(item.full_name) in excluded_names
-           or normalized_name(item.user.full_name) in excluded_names for item in experts):
+    excluded = conflict_names(db, form)
+    if any(conflicted(item, form.author_id, excluded) for item in experts):
         raise HTTPException(409, "Нельзя назначить автора, соавтора или редактора")
 
     route = ROUTE_EVENTS[route_event(field)]
     minimum, quorum = commission_limits(route)
     if len(experts) < minimum:
         raise HTTPException(409, f"Для маршрута {route} требуется минимум {minimum} экспертов")
+    if latest_event_id(db, form_id) != data.event_id:
+        raise HTTPException(409, "Обновите карточку перед назначением")
+    chair = next((e for e in experts if e.id == data.chair_id), None)
+    if not chair:
+        raise HTTPException(409, "Выберите председателя из состава комиссии")
+    authority_id, enabled = chair_state(db, chair.user_id)
+    if not enabled:
+        raise HTTPException(409, "У эксперта нет полномочий председателя")
+    db.execute(text("""
+        INSERT INTO form_commissions(form_id, chair_authority_id, assigned_by, route, minimum, quorum)
+        VALUES (:fid, :grant_id, :actor, :route, :minimum, :quorum)
+    """), dict(fid=form_id, grant_id=authority_id, actor=user.id, route=route, minimum=minimum, quorum=quorum))
     for expert in experts:
         db.add(FormAssignment(form_id=form_id, expert_id=expert.id, assigned_by=user.id))
     old_status = form.status

@@ -140,6 +140,8 @@ class ReturnRequest(BaseModel):
 
 
 class AssignExperts(BaseModel):
+    chair_id: int | None = Field(default=None, gt=0, strict=True)
+    event_id: int | None = Field(default=None, gt=0, strict=True)
     expert_ids: list[int] = Field(min_length=1, strict=True)
 
     @field_validator("expert_ids", mode="before")
@@ -223,6 +225,7 @@ class FieldOption(BaseModel):
 
 
 class SecretaryCard(FormResponse):
+    selection: dict | None = None
     route: str | None
     event_id: int | None
     active_fields: list[FieldOption]

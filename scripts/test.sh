@@ -93,6 +93,9 @@ restored_chairs=$(db_query_for "$restore_db" "SELECT count(*) FROM public.schema
     AND to_regclass('public.chair_authority_events') IS NOT NULL
     AND to_regclass('public.ix_chair_authority_latest') IS NOT NULL")
 [[ "$restored_chairs" == 1 ]] || { printf '%s\n' 'Restored backup is missing chair authority migration 05' >&2; exit 1; }
+restored_commissions=$(db_query_for "$restore_db" "SELECT count(*) FROM public.schema_migrations
+  WHERE filename = '06_form_commissions.sql' AND to_regclass('public.form_commissions') IS NOT NULL")
+[[ "$restored_commissions" == 1 ]] || { printf '%s\n' 'Restored backup is missing commission migration 06' >&2; exit 1; }
 api_url="http://$(compose port api 8000)"
 web_url="http://$(compose port frontend 80)"
 curl -fsS -o /dev/null "$api_url/openapi.json"
