@@ -101,3 +101,42 @@ jobs:
           for service in api frontend; do
             docker image push "ghcr.io/expertise-hak/expertisedocs-$service:$GITHUB_SHA"
           done
+
+  deploy:
+    needs: publish
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: {}
+    environment:
+      name: staging
+      url: https://dev.myfavteam.ru
+    concurrency:
+      group: expertisedocs-staging
+      cancel-in-progress: false
+
+    steps:
+      - name: Deploy published SHA over SSH
+        env:
+          SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
+          SSH_KEY: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
+          SSH_HOST_KEYS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          if [[ ! $SSH_HOST =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ || ! $GITHUB_SHA =~ ^[0-9a-f]{40}$ ||
+                -z "$SSH_KEY" || -z "$SSH_HOST_KEYS" ]]; then
+            printf '%s\n' 'Invalid staging SSH configuration or commit SHA.' >&2
+            exit 2
+          fi
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_HOST_KEYS" > "$ssh_dir/known_hosts"
+          unset SSH_KEY SSH_HOST_KEYS
+          ssh -F /dev/null -T -i "$ssh_dir/key" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
+            -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
+            -o "UserKnownHostsFile=$ssh_dir/known_hosts" -o ConnectTimeout=15 \
+            -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
+            "expertise-deploy@$SSH_HOST" "deploy $GITHUB_SHA"

@@ -48,6 +48,8 @@ printf '%s' "$GHCR_READ_TOKEN" | docker login ghcr.io --username "$GHCR_USERNAME
 
 ## Развёртывание staging из GHCR
 
+Автоматический запуск после публикации в dev настраивается администратором по [инструкции SSH для staging](docs/staging-ssh.md).
+
 Сценарий рассчитан на существующий Compose-проект в `/root/ExpertiseDOCs` на Linux amd64. Нужны Docker Compose v2 с поддержкой `!reset`, Bash, curl, flock и штатные утилиты Ubuntu. Для pull используется текущая авторизация Docker в GHCR.
 
 ### Первый переход с локальной сборки
