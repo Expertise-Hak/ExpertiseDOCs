@@ -104,7 +104,7 @@ CONTRACT_MATCH означает совпадение используемой ч
 | AUT-03 | M | Авторская справка | generateCertificate, signCertificate, uploadFile, downloadFile → 18 19 20 21 16 | CONTRACT_MATCH | Генерация, подпись, скан и чтение. Время генерации не измерено |
 | AUT-04 | M | Кабинет и статусы | listMyForms, getForm, getReturns → 9 10 17 | CONTRACT_MATCH | Статусы, возвраты и все страницы |
 | AUT-05 | M | Доработка и повторная подача | updateForm, submitForm, getReturns → 12 13 17 | CONTRACT_MATCH | Снимки новых подач доступны автору с миграции 08 |
-| AUT-06 | S | Отзыв заявки | withdrawForm | MOCK_ONLY | Нет операции отзыва |
+| AUT-06 | S | Отзыв заявки | POST /forms/{id}/withdraw | REAL | До приёма, с подтверждением и проверкой ревизии |
 | AUT-07 | M | Получение заключения | getForm, downloadFile → - | MOCK_ONLY | B8. Нет выдачи файла ЭЗ |
 | AUT-08 | S | Передача бумажных документов | — | UNVERIFIED | Бумажная передача не подтверждается API |
 | AUT-09 | M | Служебная записка для внешней экспертизы | updateMemo → - | MOCK_ONLY | B9. Нет серверного учёта СЗ |

@@ -143,7 +143,10 @@ export const formsApiReal: FormsApi = {
     await apiRequest(`/forms/${id}/certificate/${certificateId}/sign`, { method: 'POST', body: '{}' });
     return formsApiReal.getForm(id);
   },
-  withdrawForm: unsupported,
+  withdrawForm: (id, revision) =>
+    apiRequest<Form>(`/forms/${id}/withdraw`, {
+      method: 'POST', body: JSON.stringify({ revision }),
+    }).then(adaptForm),
   updateMemo: unsupported,
 };
 

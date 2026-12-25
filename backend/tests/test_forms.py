@@ -97,7 +97,8 @@ def test_word_package_requires_nonempty_document(client, account):
     assert result.status_code == 422
 
 
-def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
+@pytest.mark.parametrize("withdraw_first", [False, True], ids=["accept", "withdraw"])
+def test_review_lifecycle_with_documents_and_access_errors(client, db, account, withdraw_first):
     _, _, _, author = account()
     _, _, _, other = account()
     _, _, _, office = account("IECC_secretary")
@@ -212,7 +213,27 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
     assert client.post(office_path + "/accept", json=inspection, headers=office).status_code == 409
     inspection["certificate_id"] = cert["id"]
     assert client.post(office_path + "/accept", headers=office).status_code == 409
+    withdrawal = path + "/withdraw"
+    revision = checked(client.get(path, headers=author))["revision"]
+    payload = {"revision": revision}
+    assert client.post(withdrawal, json=payload, headers=other).status_code == 404
+    assert client.post(withdrawal, json=payload, headers=office).status_code == 403
+    assert client.post(withdrawal, json={"revision": revision - 1}, headers=author).status_code == 409
+    if withdraw_first:
+        result = checked(client.post(withdrawal, json=payload, headers=author))
+        assert result["status"] == "withdrawn" and len(result["versions"]) == 2
+        assert result["history"][-1]["to_status"] == "withdrawn"
+        assert client.post(withdrawal, json=payload, headers=author).status_code == 409
+        assert client.post(office_path + "/accept", json=inspection, headers=office).status_code == 409
+        assert client.get(office_path, headers=office).status_code == 404
+        assert checked(client.get("/secretary/forms", headers=office)) == []
+        assert client.get(file_url, headers=office).status_code == 403
+        assert checked(client.get("/forms?status=withdrawn", headers=author))[0]["status"] == "withdrawn"
+        assert checked(client.get("/forms?status=archived", headers=author)) == []
+        return
     assert checked(client.post(office_path + "/accept", json=inspection, headers=office))["status"] == "accepted"
+    payload["revision"] = checked(client.get(path, headers=author))["revision"]
+    assert client.post(withdrawal, json=payload, headers=author).status_code == 409
     assert client.post(office_path + "/accept", json=inspection, headers=office).status_code == 409
     routing = office_path + "/route"
     robot = Field(code="robot-test", name="Математическая робототехника")

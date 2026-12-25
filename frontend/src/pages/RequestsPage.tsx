@@ -23,6 +23,7 @@ interface Props {
 const historyLabels: Record<string, string> = {
   draft_created: 'Создан черновик',
   draft_saved: 'Сохранены изменения',
+  withdrawn: 'Заявка отозвана автором',
   submitted: 'Заявка отправлена на проверку',
   resubmitted: 'Заявка повторно отправлена на проверку',
   returned: 'Заявка возвращена на доработку',
@@ -95,12 +96,12 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
   }
 
   async function handleWithdraw() {
-    if (!selected) return;
+    if (!selected || withdrawing || !confirm('Отозвать заявку №' + selected.id + '? Проверка прекратится. Отменить отзыв нельзя.')) return;
     setWithdrawing(true);
     setError(null);
     try {
-      const updated = await withdrawForm(selected.id);
-      setSelected(updated);
+      const updated = await withdrawForm(selected.id, selected.revision);
+      setSelected({ ...selected, ...updated });
       setForms((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Операция не выполнена');
@@ -158,7 +159,7 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
   if (selected) {
     const returns = selected.returns ?? [];
     const canEdit = editable(selected);
-    const canWithdraw = USE_MOCK && selected.status === 'submitted';
+    const canWithdraw = selected.status === 'submitted' && (USE_MOCK || selected.available_actions?.includes('withdraw'));
     const canDownloadConclusion = approved(selected);
     const deadline = selected.first_disclosure_date || selected.publication_date;
     const afterAcceptance =

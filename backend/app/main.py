@@ -10,6 +10,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi import APIRouter, FastAPI, Depends, HTTPException, status, UploadFile, File, Query
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session, joinedload
+from typing import Literal
 from sqlalchemy import or_, func, text
 from app.database import get_db
 from app.files import router as s3_files_router
@@ -24,7 +25,7 @@ from app.tables import (
 from app.schemes import (
     UserRegister, TokenResponse, RefreshRequest, UserOut,
     RoleUpdate, UserLogin, UserStatusUpdate, FormDraftCreate,
-    FormDraftUpdate, FormSubmit, FormResponse, FormFileOut,
+    FormDraftUpdate, FormWithdrawal, FormSubmit, FormResponse, FormFileOut,
     ReturnRequest, AssignExperts, CoauthorOut, ReviewSave, ConclusionCreate,
     AuthorCertificateCreate, AuthorCertificateResponse, CertificateSignRequest,
     CertificateCheckRequest, IntakeCheck, SecretaryCard, RouteSelection, ChairChange)
@@ -285,6 +286,8 @@ def available_form_actions(form: Form) -> list[str]:
         if form.status == FormStatus.REJECTED:
             actions.append("view_return_reason")
         return actions
+    if form.status == FormStatus.SUBMITTED:
+        return ["view", "withdraw"]
     if form.status == FormStatus.APPROVED:
         return ["view", "upload_theses"]
     return ["view"]
@@ -378,15 +381,17 @@ def serialize_form(db: Session, form: Form, include_history: bool = True, *, aut
             }
             for item in db.query(FormEvent).filter(FormEvent.form_id == form.id).order_by(FormEvent.created_at.asc(), FormEvent.id.asc()).all()
         ]
+    withdrawn = form.status == FormStatus.ARCHIVED and db.query(FormEvent.id).filter_by(
+        form_id=form.id, action="withdrawn").first() is not None
     return {
         "revision": max((event["id"] for event in history), default=None),
         "version": sum(event["action"] in ("submitted", "resubmitted") for event in history),
         "id": form.id,
         "author_id": form.author_id,
         "author_name": form.author.full_name if form.author else "",
-        "status": form.status.value,
-        "status_label": STATUS_LABELS.get(form.status, form.status.value),
-        "status_message": form_status_message(db, form),
+        "status": "withdrawn" if withdrawn else form.status.value,
+        "status_label": "Отозвана" if withdrawn else STATUS_LABELS.get(form.status, form.status.value),
+        "status_message": "Вы отозвали заявку до приёма." if withdrawn else form_status_message(db, form),
         "type": form.type,
         "title": form.title,
         "author_organization": form.author_organization,
@@ -640,7 +645,7 @@ def create_form(data: FormDraftCreate, db: Session = Depends(get_db), user: User
 
 @app.get('/forms', response_model=list[FormResponse], tags=['Author'], summary='Мои заявки')
 def my_forms(
-    status_filter: FormStatus | None = Query(default=None, alias='status'),
+    status_filter: FormStatus | Literal["withdrawn"] | None = Query(default=None, alias='status'),
     search: str | None = Query(default=None, min_length=1, max_length=255),
     material_type: str | None = Query(default=None, alias='type', max_length=100),
     date_from: date | None = None,
@@ -651,7 +656,11 @@ def my_forms(
     user: User = Depends(require_role('author')),
 ):
     query = load_form_query(db).filter(Form.author_id == user.id)
-    if status_filter is not None:
+    if status_filter == "withdrawn":
+        query = query.filter(Form.status == FormStatus.ARCHIVED, Form.events.any(FormEvent.action == "withdrawn"))
+    elif status_filter == FormStatus.ARCHIVED:
+        query = query.filter(Form.status == status_filter, ~Form.events.any(FormEvent.action == "withdrawn"))
+    elif status_filter is not None:
         query = query.filter(Form.status == status_filter)
     if material_type:
         query = query.filter(Form.type.ilike(f"%{material_type.strip()}%"))
@@ -677,6 +686,24 @@ def get_my_form(form_id: int, db: Session = Depends(get_db), user: User = Depend
         FROM form_submissions WHERE form_id = :fid ORDER BY version
     """), {"fid": form_id}).mappings()]
     return card
+
+
+@app.post('/forms/{form_id}/withdraw', response_model=FormResponse, tags=['Author'])
+def withdraw_form(form_id: int, data: FormWithdrawal, db: Session = Depends(get_db),
+                  user: User = Depends(require_role('author'))):
+    # Serialize against secretary intake. The archive event distinguishes withdrawal
+    # from normal archival without changing the existing PostgreSQL enum.
+    form = db.query(Form).filter_by(id=form_id, author_id=user.id).with_for_update(of=Form).first()
+    if not form:
+        raise HTTPException(404, "Заявка не найдена")
+    if form.status != FormStatus.SUBMITTED or data.revision != latest_event_id(db, form_id):
+        raise HTTPException(409, "Состояние заявки изменилось. Обновите карточку перед отзывом")
+    form.status = FormStatus.ARCHIVED
+    form.updated_at = datetime.now(timezone.utc)
+    db.add(FormEvent(form_id=form.id, actor_id=user.id, action="withdrawn",
+                     from_status=FormStatus.SUBMITTED.value, to_status="withdrawn"))
+    db.commit()
+    return get_my_form(form_id, db, user)
 
 
 @app.get('/forms/{form_id}/history', tags=['Author'], summary='История заявки и комментарии')
@@ -1080,7 +1107,10 @@ async def upload_author_certificate_scan(form_id: int, certificate_id: int, file
 
 @app.post('/secretary/forms/{form_id}/certificate/{certificate_id}/check', response_model=AuthorCertificateResponse, tags=['Secretary'], summary='Зафиксировать ручную сверку оригинала, названия и подписей')
 def check_author_certificate(form_id: int, certificate_id: int, data: CertificateCheckRequest, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary')),):
-    form = get_secretary_form(db, form_id)
+    form = secretary_visible_forms(db.query(Form)).filter_by(id=form_id).with_for_update(of=Form).first()
+    if not form or (form.status == FormStatus.ARCHIVED and db.query(FormEvent.id).filter_by(
+            form_id=form_id, action="withdrawn").first()):
+        raise HTTPException(404, "Заявка не найдена")
     certificate = db.query(AuthorCertificate).filter(AuthorCertificate.id == certificate_id, AuthorCertificate.form_id == form_id,).first()
     if certificate is None:
         raise HTTPException(404, "Авторская справка не найдена")

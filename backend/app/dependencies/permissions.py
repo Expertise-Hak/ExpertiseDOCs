@@ -1,6 +1,6 @@
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
-from app.tables import Form, FormAssignment, Expert, AssignmentStatus, FormStatus
+from app.tables import Form, FormAssignment, Expert, AssignmentStatus, FormStatus, FormEvent
 
 def get_owned_form(db: Session, form_id: int, author_id: int) -> Form:
     form = db.query(Form).filter(Form.id == form_id, Form.author_id == author_id).first()
@@ -28,7 +28,8 @@ SECRETARY_VISIBLE_STATUSES = (
 
 
 def secretary_visible_forms(query):
-    return query.filter(Form.status.in_(SECRETARY_VISIBLE_STATUSES))
+    return query.filter(Form.status.in_(SECRETARY_VISIBLE_STATUSES),
+                        ~Form.events.any(FormEvent.action == "withdrawn"))
 
 
 def get_secretary_form(db: Session, form_id: int) -> Form:

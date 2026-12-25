@@ -130,9 +130,8 @@ export const formsApiMock: FormsApi = {
         files: structuredClone(f.files), certificate_version: currentCertificate(f)?.version });
     });
   },
-  async withdrawForm(id) {
-    const f = await formsApiMock.getForm(id);
-    return change(id, f.revision, 'Заявка отозвана', item => { item.status = 'withdrawn'; }, 'submitted');
+  async withdrawForm(id, revision) {
+    return change(id, revision, 'Заявка отозвана', item => { item.status = 'withdrawn'; }, 'submitted');
   },
   async uploadFile(id, file, type, revision) {
     const actor = mockAuthor().id;
