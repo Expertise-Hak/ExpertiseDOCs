@@ -1,7 +1,6 @@
-.account-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px; margin-top: 20px; }
 .user-roster, .workspace-section { min-width: 0; }
 .workspace-section { margin-top: 24px; }
-.account-card { min-width: 0; border: 1px solid var(--border); border-top: 3px solid var(--brand-cyan); padding: 20px; border-radius: 8px; background: var(--surface); overflow-wrap: anywhere; }
+.account-card { min-width: 0; overflow-wrap: anywhere; }
 .account-card h3 { color: var(--brand-navy); line-height: 1.5; }
 .account-card > .status-badge { margin-bottom: 12px; }
 .account-card p { margin: 8px 0; line-height: 1.6; }
@@ -25,4 +24,53 @@
   .account-card { padding: 14px; }
   .account-controls { grid-template-columns: minmax(0, 1fr); }
   .account-controls > button { width: 100%; }
+}
+
+.directory-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; margin-top: 24px; }
+.directory-toolbar .form-row { flex: 1 1 260px; margin: 0; }
+.directory-toolbar .sec-check { margin: 0; }
+.directory-list li { padding: 16px 4px; }
+.directory-list li.is-inactive { background: var(--bg); }
+.directory-list li > button { min-width: 136px; }
+.account-roster-list { display: grid; gap: 0; margin-block: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+.account-roster-list .account-card { display: grid; gap: 16px; align-items: center; padding: 18px 20px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; }
+.account-card.account-row { grid-template-columns: minmax(180px, 1.5fr) minmax(110px, .8fr) 116px minmax(130px, 1fr) 148px; }
+.account-card.chair-row { grid-template-columns: minmax(0, 1fr) 220px 224px; }
+.chair-row > button { justify-self: end; }
+.chair-row h3 { font-size: var(--font-body); }
+.chair-row p { margin: 4px 0 0; color: var(--text-muted); }
+.chair-row > .status-badge { margin: 0; justify-self: start; }
+@media (max-width: 880px) {
+  .account-card.chair-row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .chair-row > button { justify-self: start; }
+}
+.account-roster-list .account-card:last-child { border-bottom: 0; }
+.account-row h3 { font-size: var(--font-body); }
+.account-row .account-identity p { color: var(--text-muted); font-size: var(--font-small); margin: 5px 0 0; }
+.account-row > .status-badge, .account-row > small { margin: 0; }
+.account-row > small { font-size: var(--font-meta); }
+.account-row > .status-badge { justify-self: start; }
+.user-roster .requests-filters, .admin .workspace-section > .form-row { margin-block: 16px; }
+.admin .workspace-count[role=status] { background: transparent; padding: 0; color: var(--text-muted); }
+.admin .directory-create { max-width: none; }
+.directory-list strong { overflow-wrap: anywhere; }
+.account-role { color: var(--text-muted); }
+.account-editor { align-self: start; }
+.account-editor > summary { cursor: pointer; color: var(--primary); font-weight: 600; padding: 8px 0; }
+.account-editor[open] { grid-column: 1 / -1; border-top: 1px solid var(--border); padding-top: 12px; }
+.account-row .account-controls { grid-template-columns: minmax(180px, 1fr) auto minmax(120px, 1fr) auto; margin-top: 12px; }
+.account-row .account-controls .sec-check { grid-column: auto; margin: 0; align-self: center; }
+@media (max-width: 1140px) {
+  .account-card.account-row { grid-template-columns: minmax(0, 1fr) auto; gap: 12px; }
+  .account-row .account-identity { grid-column: 1; }
+  .account-row > .status-badge { grid-column: 2; grid-row: 1; }
+  .account-row > small { grid-column: 1; }
+  .account-row .account-controls { grid-template-columns: minmax(0, 1fr) auto; }
+}
+@media (max-width: 480px) {
+  .account-card.account-row { grid-template-columns: minmax(0, 1fr); padding: 16px; }
+  .account-row > .status-badge { grid-column: 1; grid-row: auto; justify-self: start; }
+  .account-row .account-controls { grid-template-columns: minmax(0, 1fr); }
+  .directory-list li strong { flex-basis: 100%; }
+  .directory-list li > button { min-width: auto; }
 }

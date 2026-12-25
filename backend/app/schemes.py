@@ -56,6 +56,10 @@ class FieldCreate(BaseModel):
         return value
 
 
+class FieldUpdate(BaseModel):
+    is_active: StrictBool
+
+
 class UserStatusUpdate(BaseModel):
     status: str
 
@@ -277,6 +281,7 @@ class SecretaryCard(FormResponse):
     opinions: list[dict] = Field(default_factory=list)
     conclusion_drafts: list[dict] = Field(default_factory=list)
     selection: dict | None = None
+    assigned_group: list[dict] = Field(default_factory=list)
     route: str | None
     event_id: int | None
     active_fields: list[FieldOption]

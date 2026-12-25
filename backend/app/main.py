@@ -24,7 +24,7 @@ from app.tables import (
     FormEvent, AuthorCertificate, CertificateAudit, AuthSession)
 from app.schemes import (
     UserRegister, TokenResponse, RefreshRequest, UserOut,
-    RoleUpdate, FieldCreate, UserLogin, UserStatusUpdate, FormDraftCreate,
+    RoleUpdate, FieldCreate, FieldUpdate, UserLogin, UserStatusUpdate, FormDraftCreate,
     FormDraftUpdate, FormWithdrawal, FormSubmit, FormResponse, FormFileOut,
     ReturnRequest, AssignExperts, CoauthorOut, ReviewSave, ConclusionCreate,
     AuthorCertificateCreate, AuthorCertificateResponse, CertificateSignRequest,
@@ -231,6 +231,18 @@ def create_field(data: FieldCreate, db: Session = Depends(get_db),
         raise HTTPException(409, 'Направление с таким названием уже существует')
     field = Field(name=data.name, code='custom-' + uuid.uuid4().hex, is_active=True)
     db.add(field)
+    db.commit()
+    db.refresh(field)
+    return dict(id=field.id, name=field.name, is_active=field.is_active)
+
+
+@app.patch('/admin/fields/{field_id}', tags=['Admin'])
+def update_field(field_id: int, data: FieldUpdate, db: Session = Depends(get_db),
+                 admin: User = Depends(require_role('admin'))):
+    field = db.query(Field).filter_by(id=field_id).with_for_update().first()
+    if field is None:
+        raise HTTPException(404, 'Направление не найдено')
+    field.is_active = data.is_active
     db.commit()
     db.refresh(field)
     return dict(id=field.id, name=field.name, is_active=field.is_active)
@@ -1315,6 +1327,7 @@ def secretary_form_detail(form_id: int, db: Session = Depends(get_db), user: Use
                 opinions=[dict(row) for row in opinions],
                 conclusion_drafts=[dict(version=d.version, content=d.content) for d in drafts],
                 selection=commission_selection(db, form),
+                assigned_group=assigned_group(db, form.id),
                 route=confirmed_route(db, form), event_id=latest_event_id(db, form.id),
                 active_fields=[dict(id=f.id, name=f.name, code=f.code) for f in fields],
                 submission_id=submissions[-1].id if submissions else None,
@@ -1427,6 +1440,21 @@ def conflicted(item: Expert, author_id: int, names: set[str]):
     )
 
 
+def assigned_group(db: Session, form_id: int):
+    rows = db.execute(text("""
+        SELECT e.id, u.full_name AS name, e.user_id = a.user_id AS chair,
+               m.status = 'completed' AS completed
+        FROM form_commissions c
+        JOIN chair_authority_events a ON a.id = c.chair_authority_id
+        JOIN form_assignments m ON m.form_id = c.form_id
+        JOIN experts e ON e.id = m.expert_id
+        JOIN users u ON u.id = e.user_id
+        WHERE c.form_id = :fid AND m.status IN ('active', 'completed')
+        ORDER BY chair DESC, u.full_name, e.id
+    """), {"fid": form_id}).mappings()
+    return [dict(row) for row in rows]
+
+
 def commission_selection(db: Session, form: Form):
     if form.status != FormStatus.ACCEPTED or not form.field or not form.field.is_active:
         return None
@@ -1445,9 +1473,14 @@ def commission_selection(db: Session, form: Form):
             .filter(Expert.fields.any(form.field_id), User.status == UserStatus.ACTIVE, Role.code == "expert")
             .order_by(Expert.load, Expert.id).all())
     substitutes = {e.substitute for e in rows if e.status in (ExpertStatus.VACATION, ExpertStatus.BUSINESS_TRIP)}
-    candidates = [dict(id=e.id, name=e.user.full_name, chair=e.user_id in chairs, substitute=e.id in substitutes)
+    loads = dict(db.query(FormAssignment.expert_id, func.count(FormAssignment.id)).filter(
+        FormAssignment.status == AssignmentStatus.ACTIVE,
+        FormAssignment.expert_id.in_([e.id for e in rows])
+    ).group_by(FormAssignment.expert_id).all())
+    candidates = [dict(id=e.id, name=e.user.full_name, chair=e.user_id in chairs,
+                       substitute=e.id in substitutes, load=loads.get(e.id, 0))
                   for e in rows if e.status == ExpertStatus.AVAILABLE and not conflicted(e, form.author_id, excluded)]
-    candidates.sort(key=lambda e: not e["substitute"])
+    candidates.sort(key=lambda e: (not e["substitute"], e["load"]))
     return dict(minimum=minimum, quorum=quorum, candidates=candidates)
 
 

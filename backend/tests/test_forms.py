@@ -276,6 +276,8 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
     selection = card["selection"]
     assert selection["minimum"] == 3 and selection["quorum"] == 2
     assert {item["id"] for item in selection["candidates"]} == set(members)
+    assert all(item["load"] == 0 for item in selection["candidates"])
+    assert card["assigned_group"] == []
     team = dict(expert_ids=members, event_id=card["event_id"], chair_id=expert.id)
     assert client.post(assign, json=team, headers=office).status_code == 409
     checked(client.put(f"/admin/chairs/{expert_user}", headers=admin, json=dict(enabled=True, revision=0)))
@@ -290,6 +292,10 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
         JOIN chair_authority_events a ON a.id = c.chair_authority_id WHERE c.form_id = :fid
     """), {"fid": draft["id"]}).one()
     assert snapshot == ("Б", 3, 2, expert_user)
+    group = checked(client.get(office_path, headers=office))["assigned_group"]
+    assert {item["id"] for item in group} == set(members)
+    assert [item["id"] for item in group if item["chair"]] == [expert.id]
+    assert not any(item["completed"] for item in group)
     assert not db.scalar(text("SELECT has_table_privilege(current_user, 'form_commissions', 'UPDATE')"))
     assert not db.scalar(text("SELECT has_table_privilege(current_user, 'form_commissions', 'DELETE')"))
     assert client.post(assign, json={**team, "chair_id": members[-1]}, headers=office).status_code == 409

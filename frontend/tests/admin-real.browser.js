@@ -50,6 +50,7 @@ export async function testAdminWorkspace() {
     one('form').requestSubmit();
     await until(() => text().includes('Тестовый Эксперт') && text().includes('Реестр пользователей'), 'users');
     if (!text().includes('admin@example.test') || !text().includes('Не входил')) throw Error('roster details');
+    [...document.querySelectorAll('.account-card')].find(card => card.innerText.includes('expert@example.test')).querySelector('summary').click();
     const roleSelect = [...document.querySelectorAll('.account-card select')].find(s => s.closest('.account-card').innerText.includes('expert@example.test'));
     if (!roleSelect) throw Error('role selector missing');
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(roleSelect, 'IECC_secretary');
@@ -61,6 +62,7 @@ export async function testAdminWorkspace() {
       [...document.querySelectorAll('.account-card')].some(card => card.innerText.includes('expert@example.test') && card.innerText.includes('Секретарь КВЭК')),
       'role change');
     expertCard = [...document.querySelectorAll('.account-card')].find(card => card.innerText.includes('expert@example.test'));
+    expertCard.querySelector('summary').click();
     const check = [...document.querySelectorAll('.account-card input[type=checkbox]')].find(i => i.closest('.account-card').innerText.includes('expert@example.test'));
     check.click();
     [...expertCard.querySelectorAll('button')].find(b => b.textContent.includes('Заблокировать доступ')).click();
