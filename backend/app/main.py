@@ -126,6 +126,12 @@ def get_me(current_user: User = Depends(get_current_user)):
     return UserOut(id=current_user.id, full_name=current_user.full_name, email=current_user.email, role=current_user.role.code)
 
 
+@app.get('/admin/users', tags=['Admin'], summary='Список пользователей')
+def get_users(db: Session = Depends(get_db), user: User = Depends(require_role('admin'))):
+    return [{"id": item.id, "full_name": item.full_name, "role": item.role, "status": item.status}
+            for item in db.query(User).order_by(User.full_name).all()]
+
+
 @app.patch("/admin/users/{user_id}/role", response_model=UserOut, tags=["Admin"], summary="Изменение роли пользователя (для администраторов)", responses={
         201: {
             "description": "Роль успешно изменена"
