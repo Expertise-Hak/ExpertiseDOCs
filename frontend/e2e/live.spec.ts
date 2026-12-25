@@ -86,3 +86,25 @@ test('concurrent renewal rotates once and a concurrent logout revokes the sessio
     headers: { Authorization: `Bearer ${lastSession.access_token}` },
   })).status()).toBe(401);
 });
+
+
+test('mobile start page keeps registration input while viewing instructions', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/');
+  const password = page.locator('#password');
+  await password.fill('local-test');
+  await page.getByRole('button', { name: 'Показать пароль' }).click();
+  await expect(password).toHaveAttribute('type', 'text');
+  await page.getByRole('button', { name: 'Скрыть пароль' }).click();
+  await expect(password).toHaveAttribute('type', 'password');
+  await page.getByRole('link', { name: 'Зарегистрироваться' }).click();
+  await page.locator('#full_name').fill('Тестовый автор');
+  await page.getByRole('button', { name: 'Что подготовить' }).click();
+  await expect(page.locator('#documents')).toBeInViewport();
+  await page.getByText('Если материал на иностранном языке').click();
+  await expect(page.getByText(/Дополнительно приложите реферат/)).toBeVisible();
+  await page.getByRole('button', { name: /К форме входа/ }).click();
+  await expect(page.locator('#full_name')).toHaveValue('Тестовый автор');
+  await expect(page.locator('#full_name')).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+});
