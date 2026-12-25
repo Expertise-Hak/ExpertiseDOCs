@@ -25,7 +25,8 @@ function applyDraft(f: Form, d: FormDraft) {
   const issue = draftError(d);
   if (issue) throw Error(issue);
   const field = MOCK_FIELDS.find(item => item.name === d.field);
-  if (d.field && !field) throw Error('Выберите действующее направление');
+  const unchanged = !!d.field && d.field === f.field_name && f.field_id != null;
+  if (d.field && !field && !unchanged) throw Error('Выберите действующее направление');
   if (f.original_id !== d.original_id) throw Error('Нельзя изменить исходную экспертизу');
   const normalized = draftOf({ ...f, ...d, field_name: d.field });
   if (normalized.language === 'ru') normalized.russian_title = '';
@@ -38,7 +39,7 @@ function applyDraft(f: Form, d: FormDraft) {
   if (values.language === 'ru') {
     f.files = f.files.filter(x => x.type !== 'abstract');
   }
-  Object.assign(f, values, { field_id: field?.id ?? null, field_name: name });
+  Object.assign(f, values, { field_id: field?.id ?? (unchanged ? f.field_id : null), field_name: name });
 }
 
 type Attachment = (blob: Blob) => number;
