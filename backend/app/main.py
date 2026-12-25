@@ -6,22 +6,25 @@ import hashlib, json, os, uuid, zipfile
 from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
-from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi import APIRouter, FastAPI, Depends, HTTPException, status, UploadFile, File, Query
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import or_, func
 from app.database import get_db
+from app.files import router as s3_files_router
+from app.upload_limits import MIB, UploadLimitRoute, max_upload_size_mib, validate_file_size
 from app.tables import (
-    Base, User, Role, UserStatus, Form, 
-    FormStatus, Field, Coauthor, StoredFile, 
+    Base, User, Role, UserStatus, Form,
+    FormStatus, Field, Coauthor, StoredFile,
     FileType, FormReturn, Expert, ExpertStatus, FormAssignment,
-    ReturnReason, AssignmentStatus, ReviewOption, ExpertReview, 
+    ReturnReason, AssignmentStatus, ReviewOption, ExpertReview,
     ExpertReviewOption, ReviewStatus, FinalConclusion, ConclusionStatus,
     FormEvent, AuthorCertificate, CertificateAudit, AuthSession)
 from app.schemes import (
-    UserRegister, TokenResponse, RefreshRequest, UserOut, 
-    RoleUpdate, UserLogin, UserStatusUpdate, FormDraftCreate, 
-    FormDraftUpdate, FormSubmit, FormResponse, FormFileOut, 
+    UserRegister, TokenResponse, RefreshRequest, UserOut,
+    RoleUpdate, UserLogin, UserStatusUpdate, FormDraftCreate,
+    FormDraftUpdate, FormSubmit, FormResponse, FormFileOut,
     ReturnRequest, AssignExperts, CoauthorOut, ReviewSave, ConclusionCreate,
     AuthorCertificateCreate, AuthorCertificateResponse, CertificateSignRequest,
     CertificateCheckRequest)
@@ -47,7 +50,7 @@ async def validation_error(request: Request, exc: RequestValidationError):
 
 STORAGE_DIR = Path(os.getenv('STORAGE_DIR', '/app/storage'))
 STORAGE_DIR.mkdir(parents=True, exist_ok=True)
-MAX_FILE_SIZE = 30 * 1024 * 1024
+upload_router = APIRouter(route_class=UploadLimitRoute)
 
 @app.post("/register", response_model=UserOut, status_code=201, tags=["Auth"], summary="Регистрация нового пользователя", description="Пользователю автоматически назначается роль автора", responses={
         201: {
@@ -443,7 +446,8 @@ def validate_file_content(filename: str, file_type: FileType, content: bytes) ->
                 entries = archive.infolist()
                 names = {entry.filename for entry in entries}
                 required = {"[Content_Types].xml", "word/document.xml"}
-                expansion_limit = 3 * MAX_FILE_SIZE
+                max_file_size = max_upload_size_mib() * MIB
+                expansion_limit = 3 * max_file_size
                 valid = (
                     required <= names
                     and len(names) == len(entries) <= 4096
@@ -451,7 +455,7 @@ def validate_file_content(filename: str, file_type: FileType, content: bytes) ->
                     and all(not entry.flag_bits & 1 and not entry.filename.startswith(("/", "\\"))
                             and ".." not in entry.filename.replace("\\", "/").split("/")
                             for entry in entries)
-                    and all(0 < archive.getinfo(name).file_size <= MAX_FILE_SIZE for name in required)
+                    and all(0 < archive.getinfo(name).file_size <= max_file_size for name in required)
                 )
         except (zipfile.BadZipFile, OSError):
             valid = False
@@ -693,13 +697,13 @@ def submit_form(form_id: int, data: FormSubmit, db: Session = Depends(get_db), u
     return serialize_form(db, form)
 
 
-@app.post('/files', status_code=201, tags=['Author'], summary='Загрузить и проверить файл заявки')
+@upload_router.post('/files', status_code=201, tags=['Author'], summary='Загрузить и проверить файл заявки')
 async def upload_file(file: UploadFile = File(...), file_type: FileType = Query(..., alias='type'), db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
     if not file.filename:
         raise HTTPException(400, "Не указано имя файла")
-    content = await file.read(MAX_FILE_SIZE + 1)
-    if len(content) > MAX_FILE_SIZE:
-        raise HTTPException(413, "Размер файла превышает 30 МБ")
+    limit_mib = max_upload_size_mib()
+    content = await file.read(limit_mib * MIB + 1)
+    validate_file_size(len(content), limit_mib)
     if not content:
         raise HTTPException(422, "Пустой файл")
     validate_file_content(file.filename, file_type, content)
@@ -888,7 +892,7 @@ def sign_author_certificate(form_id: int, certificate_id: int, data: Certificate
     return serialize_certificate(db, certificate)
 
 
-@app.post('/forms/{form_id}/certificate/{certificate_id}/scan', response_model=AuthorCertificateResponse, tags=['Author'], summary='Загрузить скан подписанной авторской справки')
+@upload_router.post('/forms/{form_id}/certificate/{certificate_id}/scan', response_model=AuthorCertificateResponse, tags=['Author'], summary='Загрузить скан подписанной авторской справки')
 async def upload_author_certificate_scan(form_id: int, certificate_id: int, file: UploadFile = File(...), db: Session = Depends(get_db), user: User = Depends(require_role('author')),):
     form = get_owned_form(db, form_id, user.id)
     certificate = db.query(AuthorCertificate).filter(AuthorCertificate.id == certificate_id, AuthorCertificate.form_id == form_id,).first()
@@ -900,9 +904,9 @@ async def upload_author_certificate_scan(form_id: int, certificate_id: int, file
         raise HTTPException(409, "Скан для этой версии справки уже загружен")
     if not file.filename:
         raise HTTPException(400, "Не указано имя файла")
-    content = await file.read(MAX_FILE_SIZE + 1)
-    if len(content) > MAX_FILE_SIZE:
-        raise HTTPException(413, "Размер файла превышает 30 МБ")
+    limit_mib = max_upload_size_mib()
+    content = await file.read(limit_mib * MIB + 1)
+    validate_file_size(len(content), limit_mib)
     if not content:
         raise HTTPException(422, "Пустой файл")
     validate_file_content(file.filename, FileType.CERTIFICATE_SCAN, content)
@@ -991,13 +995,13 @@ def secretary_form_detail(form_id: int, db: Session = Depends(get_db), user: Use
 @app.post('/secretary/forms/{form_id}/accept', response_model=FormResponse, tags=['Secretary'], summary='Принять заявку в работу')
 def accept_form(form_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
     form = load_form_query(db).filter(Form.id == form_id).with_for_update(of=Form).first()
-    if form is None: 
+    if form is None:
         raise HTTPException(404, 'Заявка не найдена')
     if form.status != FormStatus.SUBMITTED:
         raise HTTPException(409, 'Можно принять только заявку на проверке')
     old_status = form.status
-    form.status = FormStatus.ACCEPTED; 
-    form.updated_at = datetime.now(timezone.utc); 
+    form.status = FormStatus.ACCEPTED;
+    form.updated_at = datetime.now(timezone.utc);
     record_form_event(db, form, user.id, "accepted", old_status, FormStatus.ACCEPTED)
     db.commit()
     return serialize_form(db, load_form_query(db).filter(Form.id == form_id).first())
@@ -1165,3 +1169,7 @@ def form_returns(form_id: int, db: Session = Depends(get_db), user: User = Depen
     get_secretary_form(db, form_id)
     rows = (db.query(FormReturn).filter(FormReturn.form_id == form_id).order_by(FormReturn.created_at.desc()).all())
     return [{"id": item.id, "reason": item.reason, "reason_id": item.reason_id, "created_at": item.created_at, "secretary_id": item.secretary_id} for item in rows]
+
+
+app.include_router(upload_router)
+app.include_router(s3_files_router)

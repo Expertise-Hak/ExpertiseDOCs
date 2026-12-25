@@ -6,7 +6,7 @@ server {
 
     root /usr/share/nginx/html;
     index index.html;
-    client_max_body_size 32m;
+    client_max_body_size ${NGINX_UPLOAD_REQUEST_SIZE_MIB}m;
 
     gzip on;
     gzip_vary on;
