@@ -98,7 +98,7 @@ def test_word_package_requires_nonempty_document(client, account):
 
 
 @pytest.mark.parametrize("withdraw_first", [False, True], ids=["accept", "withdraw"])
-def test_review_lifecycle_with_documents_and_access_errors(client, db, account, withdraw_first):
+def test_review_lifecycle_with_documents_and_access_errors(client, db, account, withdraw_first, connection):
     _, _, _, author = account()
     _, _, _, other = account()
     _, _, _, office = account("IECC_secretary")
@@ -344,6 +344,50 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
         result = checked(client.post(office_path + "/conclusion", json={"content": "Черновик ЭЗ"}, headers=office))
         assert result["version"] == version and result["status"] == "draft"
     assert [d["version"] for d in checked(client.get(office_path, headers=office))["conclusion_drafts"]] == [2, 1]
+    register = office_path + "/registration"
+    data = {"version": 2, "number": "ЭЗ-01", "registered_on": str(date.today())}
+    assert client.post(register, json=data, headers=author).status_code == 403
+    assert client.post(register, json=dict(data, version=1), headers=office).status_code == 409
+    edition = checked(client.post(register, json=data, headers=office))
+    assert edition == checked(client.post(register, json=data, headers=office))
+    assert edition["document"]["chair"] == expert_user
+    assert client.post(office_path + "/conclusion", json={"content": "Подмена"}, headers=office).status_code == 409
+    sign = f"/expert/conclusions/{draft['id']}"
+    approve = {"version": 2, "action": "approve"}
+    agree = {"version": 2, "action": "agree"}
+    assert client.post(sign, json=agree, headers=unassigned).status_code == 404
+    assert client.get(path + "/conclusion/2/pdf", headers=author).status_code == 404
+    assert client.post(sign, json=dict(agree, version=1), headers=reviewer).status_code == 409
+    assert client.post(sign, json=dict(agree, action="disagree"), headers=reviewer).status_code == 422
+    with connection.begin_nested() as scenario:
+        checked(client.post(sign, json=dict(agree, action="disagree", reason="Нужна проверка"), headers=reviewer))
+        assert client.post(sign, json=agree, headers=colleagues[0]).status_code == 409
+        assert client.post(sign, json=approve, headers=reviewer).status_code == 409
+        assert client.get(path + "/conclusion/2/pdf", headers=author).status_code == 404
+        scenario.rollback()
+    for headers in [reviewer, *colleagues]:
+        assert checked(client.get("/expert/conclusions", headers=headers))[0]["version"] == 2
+        assert client.post(sign, json=approve, headers=reviewer).status_code == 409
+        result = checked(client.post(sign, json=agree, headers=headers))
+        assert checked(client.post(sign, json=agree, headers=headers)) == result
+    assert client.post(sign, json=approve, headers=colleagues[0]).status_code == 403
+    assert client.post(sign, json=approve, headers=office).status_code == 403
+    with connection.begin_nested() as scenario:
+        checked(client.put(f"/admin/chairs/{expert_user}", headers=admin,
+                           json=dict(enabled=False, revision=edition["document"]["grant_id"])))
+        assert client.post(sign, json=approve, headers=reviewer).status_code == 403
+        scenario.rollback()
+    final = checked(client.post(sign, json=approve, headers=reviewer))
+    assert len(final["marks"]) == 4
+    assert checked(client.post(sign, json=approve, headers=reviewer)) == final
+    approved = checked(client.get(path, headers=author))
+    assert approved["status"] == "approved" and approved["conclusion"]["version"] == 2
+    assert "ЭЗ-01" in approved["conclusion"]["content"]
+    assert client.get(path + "/conclusion/2/docx", headers=other).status_code == 404
+    assert client.get(path + "/conclusion/1/pdf", headers=author).status_code == 404
+    assert client.get(path + "/conclusion/2/pdf", headers=author).content.startswith(b"%PDF")
+    docx = client.get(path + "/conclusion/2/docx", headers=author)
+    assert "ЭЗ-01" in Document(BytesIO(docx.content)).paragraphs[0].text
 
 
 def test_coauthors_remain_scoped_to_the_current_form(client, account):
