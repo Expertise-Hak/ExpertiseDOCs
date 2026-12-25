@@ -98,6 +98,10 @@ export function Inspection({ f, run }: ActionProps) {
   return <>
     {(USE_MOCK || (f.revision && cert && f.status !== 'accepted')) && <section className="request-card">
       <h2>Проверка комплекта · v{f.version}</h2>
+      {!USE_MOCK && <div className="intake-progress">
+        <progress aria-label="Проверено пунктов" max={items.length} value={items.filter(([key]) => marks[key]).length} />
+        <span>{items.filter(([key]) => marks[key]).length} из {items.length}</span>
+      </div>}
       <p className="hint-text">Отметьте все обязательные пункты. При приёме проверка сохранится автоматически.</p>
       {items.map(([key, label]) => <label key={key} className="sec-check">
         <input type="checkbox" checked={!!marks[key]} onChange={e => setMarks({ ...marks, [key]: e.target.checked })} />
@@ -137,37 +141,61 @@ export function Inspection({ f, run }: ActionProps) {
 
 function CommissionSelection({ f, run }: ActionProps) {
   const { minimum, quorum, candidates } = f.selection!;
-  const chairs = candidates.filter(c => c.chair);
-  const [chair, setChair] = useState(chairs[0]?.id ?? 0);
-  const [members, setMembers] = useState(() => {
-    const ids = candidates.map(c => c.id).slice(0, minimum);
-    if (chair && !ids.includes(chair)) ids[ids.length - 1] = chair;
-    return ids;
-  });
-  const issue = !chairs.length ? 'Нет доступного эксперта с полномочиями председателя.' :
-    members.length < minimum ? 'Не хватает экспертов: ' + (minimum - members.length) : '';
-  return <section className="request-card">
-    <h2>Состав комиссии · маршрут {f.office?.route}</h2>
-    <p>Выбрано {members.length} из {candidates.length}. Минимум {minimum}, кворум {quorum}.</p>
-    <label className="form-row">Председатель
-      <select value={chair} disabled={!chairs.length} onChange={event => {
-        const id = Number(event.target.value);
-        setChair(id);
-        if (!members.includes(id)) setMembers(members.map(member => member === chair ? id : member));
-      }}>
-        {!chairs.length && <option value={0}>Нет кандидатов</option>}
-        {chairs.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-      </select>
-    </label>
-    {candidates.map(c => <label key={c.id} className="sec-check">
-      <input type="checkbox" checked={members.includes(c.id)} disabled={c.id === chair}
-        onChange={e => setMembers(e.target.checked ? [...members, c.id] : members.filter(id => id !== c.id))} />
-      {c.name}{c.id === chair ? ' · председатель' : ''}{c.substitute ? ' · замещение' : ''}
-    </label>)}
-    {issue && <p role="status">{issue}</p>}
-    <button className="new-request-button" disabled={!!issue || !f.event_id}
-      onClick={() => run({kind:'team', members, chair, limits:{minimum, quorum}, eventId:f.event_id},
-        'Назначить комиссию и открыть экспертам доступ к материалам?')}>Начать экспертизу</button>
+  const [chair, setChair] = useState(0);
+  const chairInputId = useId();
+  const [members, setMembers] = useState<number[]>([]);
+  const [search, setSearch] = useState('');
+  const chosen = candidates.filter(c => members.includes(c.id));
+  const chairs = chosen.filter(c => c.chair);
+  const visible = candidates.filter(c => c.name.toLocaleLowerCase('ru').includes(search.trim().toLocaleLowerCase('ru')));
+  const issue = !candidates.length ? 'Нет доступных экспертов по этому направлению. Проверьте профили и доступность экспертов.' :
+    !candidates.some(c => c.chair) ? 'Нет эксперта с полномочиями председателя. Администратор может выдать полномочия в разделе «Председатели».' :
+    candidates.length < minimum ? 'Недостаточно доступных экспертов по направлению. Обратитесь к администратору.' :
+    members.length < minimum ? 'Добавьте ещё экспертов: ' + (minimum - members.length) :
+    !chairs.length ? 'Добавьте эксперта с правом председательства.' :
+    !chair ? 'Выберите председателя экспертной группы.' :
+    !f.event_id ? 'Обновите заявку перед назначением.' : '';
+  function toggle(id: number) {
+    setMembers(old => old.includes(id) ? old.filter(member => member !== id) : [...old, id]);
+    if (chair === id) setChair(0);
+  }
+  return <section className="request-card commission-card" aria-labelledby="commission-title">
+    <div className="workspace-section-heading"><div><p className="workspace-eyebrow">Шаг 2</p>
+      <h2 id="commission-title">Назначение экспертной группы</h2></div>
+      </div>
+    <p className="hint-text">Выберите экспертов, затем назначьте одного из них председателем.</p>
+    <div className="commission-layout">
+      <div className="commission-candidates">
+        <label className="form-row">Поиск эксперта
+          <input type="search" placeholder="Фамилия или имя" value={search} onChange={e => setSearch(e.target.value)} />
+        </label>
+        <p className="hint-text">Найдено {visible.length} из {candidates.length}</p>
+        <div className="commission-options">{visible.map(c => <label key={c.id} className={'commission-option' + (members.includes(c.id) ? ' is-selected' : '')}>
+          <input type="checkbox" checked={members.includes(c.id)} onChange={() => toggle(c.id)} />
+          <span><strong>{c.name}</strong><small>{c.chair ? 'Может быть председателем' : 'Эксперт'}{c.substitute ? ' · замещающий эксперт' : ''}</small></span>
+          {c.load != null && <small className="candidate-load">Активных назначений · {c.load}</small>}
+        </label>)}</div>
+        {!visible.length && <p className="empty-state">{search ? 'Эксперты не найдены. Измените поисковый запрос.' : 'Доступных экспертов пока нет.'}</p>}
+        <p className="hint-text">В списке только доступные эксперты подходящего направления без выявленного конфликта интересов.</p>
+      </div>
+      <aside className="commission-summary" aria-label="Выбранный состав">
+        <h3>Состав группы <span>{members.length}</span></h3>
+        <p className="hint-text">Минимум {minimum} · кворум {quorum}</p>
+        {!chosen.length ? <p className="commission-placeholder">Отметьте экспертов в списке.</p> :
+          <ul>{chosen.map(c => <li key={c.id}><span>{c.name}{chair === c.id && <small>Председатель группы</small>}</span>
+            <button type="button" className="back-button" aria-label={'Убрать из группы: ' + c.name} onClick={() => toggle(c.id)}>×</button></li>)}</ul>}
+        <div className="form-row"><label htmlFor={chairInputId}>Председатель группы</label>
+          <select id={chairInputId} value={chair} disabled={!chairs.length} onChange={e => setChair(Number(e.target.value))}>
+            <option value={0}>{chairs.length ? 'Выберите председателя' : 'Нет кандидатов'}</option>
+            {chairs.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        </div>
+        <p className="hint-text" role="status">{issue || 'Группа готова к назначению. Эксперты получат доступ к материалам заявки.'}</p>
+        <button className="new-request-button" disabled={!!issue || !f.event_id}
+          onClick={() => run({ kind: 'team', members, chair, limits: { minimum, quorum }, eventId: f.event_id },
+            'Назначить экспертную группу: ' + chosen.map(c => c.name).join(', ') + '? Председатель: ' + chosen.find(c => c.id === chair)?.name + '. Экспертам откроется доступ к материалам.')}>Назначить экспертную группу</button>
+      </aside>
+    </div>
   </section>;
 }
 
@@ -176,23 +204,33 @@ export function RouteSelection({ f, run }: ActionProps) {
   const [id, setId] = useState(f.field_id ?? 0);
   const selected = fields.find(field => field.id === id);
   const route = f.office?.route;
-  return <><section className="request-card">
-    <h2>Направление и маршрут</h2>
-    <label className="form-row">Направление экспертизы
-      <select value={selected ? id : 0} onChange={event => setId(Number(event.target.value))}>
-        {!selected && <option value={0}>Выберите действующее направление</option>}
-        {fields.map(field => <option key={field.id} value={field.id}>{field.name}</option>)}
-      </select>
-    </label>
-    <p className="hint-text">{route ? 'Сохранён маршрут ' + route + ' · ' + f.field_name :
-      'Маршрут А для математической робототехники, Б для остальных направлений.'}</p>
-    {!fields.length && <p role="status">В справочнике нет действующих направлений.</p>}
-    <button className="save-draft-button" disabled={!selected || !f.event_id || (!!route && id === f.field_id)}
-      onClick={() => run({ kind: 'route', fieldId: id, eventId: f.event_id },
-        'Подтвердить направление «' + selected?.name + '»?')}>Подтвердить маршрут</button>
-  </section>
-    {selected && id === f.field_id && f.selection && <CommissionSelection f={f} run={run} />}
-  </>;
+  const confirmed = !!route && !!selected && id === f.field_id;
+  const [editing, setEditing] = useState(false);
+  return <div className="secretary-assignment">
+    {confirmed && !editing ? <div className="route-saved">
+      <span className="status-badge tone-success">Маршрут {route}</span>
+      <strong>{selected.name}</strong>
+      <button className="back-button" onClick={() => setEditing(true)}>Изменить направление</button>
+    </div> : <section className="request-card route-card">
+      <div className="workspace-section-heading"><div><p className="workspace-eyebrow">Шаг 1</p><h2>Направление экспертизы</h2></div>
+        {confirmed && <span className="status-badge tone-success">Маршрут {route} подтверждён</span>}</div>
+      <div className="route-controls"><label className="form-row">Направление
+        <select value={selected ? id : 0} onChange={e => setId(Number(e.target.value))}>
+          {!selected && <option value={0}>Выберите действующее направление</option>}
+          {fields.map(field => <option key={field.id} value={field.id}>{field.name}</option>)}
+        </select>
+      </label>
+      {editing && <button className="back-button" onClick={() => { setId(f.field_id ?? 0); setEditing(false); }}>Отмена</button>}
+      <button className="new-request-button" disabled={!selected || !f.event_id || confirmed}
+        onClick={() => run({ kind: 'route', fieldId: id, eventId: f.event_id },
+          'Подтвердить направление «' + selected?.name + '»?')}>Подтвердить направление</button></div>
+      <p className="hint-text">Маршрут определяется направлением: А — математическая робототехника, Б — остальные направления.</p>
+      {!fields.length && <p role="status">Нет действующих направлений. Администратору нужно добавить или восстановить направление.</p>}
+    </section>}
+    {route && f.selection && <div hidden={!confirmed || editing}><CommissionSelection key={f.field_id + '-' + f.event_id} f={f} run={run} /></div>}
+    {(!confirmed || !f.selection) && <section className="request-card commission-locked"><p className="workspace-eyebrow">Шаг 2</p><h2>Назначение экспертной группы</h2>
+        <p className="hint-text">{confirmed ? 'Список кандидатов недоступен. Обновите карточку заявки.' : 'Подтвердите направление, чтобы увидеть подходящих экспертов и выбрать председателя.'}</p></section>}
+  </div>;
 }
 
 export function Assignment({ f, run }: ActionProps) {

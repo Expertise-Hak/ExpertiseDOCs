@@ -22,7 +22,7 @@ function needsDecision(f: Form) {
 
 function nextStep(f: Form) {
   if (needsDecision(f)) return 'Есть несогласие: утверждение этой версии остановлено. Требуется дополнительное решение по заявке.';
-  if (f.status === 'submitted' || f.status === 'values_check') return 'Проверьте комплект и выберите: принять заявку или вернуть автору.';
+  if (f.status === 'submitted' || f.status === 'values_check') return 'Проверьте комплект и примите заявку или верните её автору. После приёма можно назначить экспертную группу.';
   if (f.status === 'accepted') return 'Подтвердите направление и маршрут, затем назначьте комиссию.';
   if (f.status === 'under_review') return 'Комиссия работает с материалом. Следите за мнениями и сроком.';
   if (f.status === 'awaiting_approvement') return f.edition || f.office?.registration
@@ -59,7 +59,7 @@ function FileList({ f }: { f: Form }) {
   }
   return <section className="request-card">
     <h2>Документы</h2>
-    {!files.length && <p>Вложения отсутствуют. Для начальных примеров без файлов приём заблокирован.</p>}
+    {!files.length && <p>Документов пока нет.</p>}
     {cert && <p>Справка v{cert.version} · {cert.signed_at ? 'Подписание отмечено: ' + cert.signed_by + ' ' + new Date(cert.signed_at).toLocaleString('ru') : 'Нет подписи'}</p>}
     {files.map(file => <DocumentActions key={file.id} id={f.id} doc={file} load={secretaryApi.download} />)}
   </section>;
@@ -114,7 +114,9 @@ export function SecretaryPage() {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
   const [critical, setCritical] = useState(false);
-  const prompt = selected ? nextStep(selected) : '';
+  const assigning = !USE_MOCK && selected?.status === 'accepted';
+  const intake = !USE_MOCK && selected && ['submitted','values_check'].includes(selected.status);
+  const prompt = selected && !assigning ? nextStep(selected) : '';
   const rows = registry ? forms.filter(registered) : USE_MOCK ? forms : forms.filter(f =>
     (!status || f.status === status) && (!critical || f.is_critical) &&
     [f.id, f.title, f.author_name, f.publication_place].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
@@ -146,7 +148,7 @@ export function SecretaryPage() {
   function updated(form: Form) {
     setSelected(form);
     setError('');
-    setNotice(USE_MOCK ? last(form.history)?.action ?? 'Сохранено' : form.status === 'under_review' ? 'Комиссия назначена' : form.office?.route ? 'Маршрут сохранён' : form.status === 'accepted' ? 'Заявка принята' : 'Проверка сохранена');
+    setNotice(USE_MOCK ? last(form.history)?.action ?? 'Сохранено' : form.status === 'under_review' ? 'Комиссия назначена' : form.office?.route ? '' : form.status === 'accepted' ? 'Заявка принята' : 'Проверка сохранена');
     window.scrollTo(0, 0);
   }
   function run(cmd: Command, confirmation?: string) {
@@ -216,16 +218,44 @@ export function SecretaryPage() {
             <Status f={f} />
           </button>)}</div>
         </> : <div key={selected.id + '-' + selected.revision}>
-          <div className="sec-tabs"><Status f={selected} /><small>{selected.field_name}</small></div>
+          <div className="sec-tabs"><Status f={selected} />{assigning
+            ? <strong>{selected.title} · {selected.author_name}</strong> : <small>{selected.field_name}</small>}</div>
           {prompt && <div className={'secretary-next-step' + (needsDecision(selected) ? ' is-blocked' : '')}>
             <strong>{needsDecision(selected) ? 'Требуется дополнительное решение' : 'Следующий шаг'}</strong><p>{prompt}</p>
           </div>}
           {selected.status === 'rejected' && <p className="sec-notice">Ожидается доработка автора. Показана последняя поданная версия.</p>}
-          <RecordInfo f={selected} />
-          <FileList key={selected.id} f={selected} />
-          {!USE_MOCK && ['submitted','values_check'].includes(selected.status) && (!selected.revision || !selected.certificates?.length) &&
-            <p className="hint-text">Для проверки нужна зафиксированная подача со справкой. Обновите карточку или верните заявку автору.</p>}
-          {!USE_MOCK && selected.status === 'accepted' && <RouteSelection key={selected.event_id} f={selected} run={run} />}
+          {assigning ? <>
+            <RouteSelection key={selected.event_id} f={selected} run={run} />
+            <details className="request-card secretary-materials">
+              <summary>Сведения и документы заявки</summary>
+              <RecordInfo f={selected} />
+              <FileList f={selected} />
+            </details>
+            <details className="request-card secretary-materials">
+              <summary>Вернуть заявку автору</summary>
+              <Inspection f={selected} run={run} />
+            </details>
+          </> : <>
+            <RecordInfo f={selected} />
+            {!!selected.assigned_group?.length && <section className="request-card">
+              <h2>Экспертная группа</h2>
+              {selected.assigned_group.map(member => <div key={member.id} className="group-member">
+                <strong>{member.name}</strong>
+                <span>{member.chair ? 'Председатель' : 'Эксперт'}</span>
+                <span className={'status-badge ' + (member.completed ? 'tone-success' : 'tone-neutral')}>
+                  {member.completed ? 'Мнение получено' : 'Ожидается мнение'}
+                </span>
+              </div>)}
+            </section>}
+            {intake ? <div className="intake-layout">
+              <div>
+                <FileList f={selected} />
+                {(!selected.revision || !selected.certificates?.length) &&
+                  <p className="hint-text">Для проверки нужна зафиксированная подача со справкой. Обновите карточку или верните заявку автору.</p>}
+              </div>
+              <Inspection f={selected} run={run} />
+            </div> : <FileList key={selected.id} f={selected} />}
+          </>}
           {selected.original_id && <section className="request-card">
             <h2>Повторная экспертиза по заявке №{selected.original_id}</h2>
             <p>{selected.changes}</p>
@@ -243,8 +273,8 @@ export function SecretaryPage() {
           {selected.edition && <EditionPanel edition={selected.edition} />}
           {!USE_MOCK && !selected.edition && selected.status === 'awaiting_approvement' &&
             <ConclusionDraft key={selected.id} form={selected} reload={() => load(selected.id)} />}
-          {(['submitted','values_check'].includes(selected.status) || (!USE_MOCK && selected.status === 'accepted')) && <Inspection f={selected} run={run} />}
           {USE_MOCK && <>
+            {['submitted','values_check'].includes(selected.status) && <Inspection f={selected} run={run} />}
             {selected.status === 'accepted' && <Assignment f={selected} run={run} />}
             {['under_review','collected'].includes(selected.status) && <Review f={selected} run={run} />}
             {selected.status === 'external' && <>
