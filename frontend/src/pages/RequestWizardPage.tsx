@@ -1,10 +1,10 @@
 import { DateField } from './DateField';
 import { dateError, emailError } from '../api/validation';
 import { useFieldError, useFieldGroup } from './useFieldError';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { formsApi, createForm, updateForm, submitForm, uploadFile, getAuthorCard, downloadFile } from '../api/forms';
 import { AFFILIATION_EN, allStudents, authorIssues, detailsError, disclosureError, earliestDisclosure, draftOf, editable, initials, materialTypes,
-  packageError, submissionError, workingDays, currentCertificate } from '../api/authorRules';
+  packageError, submissionIssues, workingDays, currentCertificate } from '../api/authorRules';
 import { USE_MOCK } from '../api/client';
 import { attachDocument, detachFile, patchDraft } from '../api/forms.real';
 import { fileLabels } from '../api/download';
@@ -12,9 +12,11 @@ import { DocumentActions } from './DocumentPreview';
 import { FileUpload } from './FileUpload';
 import { useAuth } from '../auth/AuthContext';
 import { CertificatePanel } from './AuthorCertificatePage';
+import { RequestReview } from './RequestReview';
 import type { WizardData, Coauthor, Field, Form, FormReturn } from '../types';
 
-const STEPS = ['Данные', 'Файлы и справка', 'Проверка', 'Отправка'];
+const STEPS = ['Данные', 'Файлы и справка', 'Проверка и отправка'];
+type Step = 0 | 1 | 2;
 
 type Directions = { status: 'loading' | 'error' } | { status: 'ready'; items: Field[] };
 
@@ -27,7 +29,10 @@ interface Props {
 
 export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) {
   const { user } = useAuth();
-  const [step, setStep] = useState(0);
+  const [step, setStep] = useState<Step>(0);
+  const running = useRef(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const authorsHeading = useRef<HTMLHeadingElement>(null);
   const [data, setData] = useState<WizardData>(draftOf());
   const [form, setForm] = useState<Form>();
   const [directions, setDirections] = useState<Directions>({ status: 'loading' });
@@ -77,21 +82,30 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
   function updateCoauthor(index: number, patch: Partial<Coauthor>) {
     set('coauthors', data.coauthors.map((c, i) => index === i ? { ...c, ...patch } : c));
   }
-  function move(next: number) {
+  function move(next: Step, focusAuthors = false) {
     setStep(next);
     setError('');
     setNotice('');
     setConfirmed(false);
-    window.scrollTo(0, 0);
+    requestAnimationFrame(() => {
+      if (focusAuthors && authorsHeading.current) {
+        authorsHeading.current.focus({ preventScroll: true });
+        authorsHeading.current.scrollIntoView({ block: 'start' });
+        return;
+      }
+      heading.current?.focus({ preventScroll: true });
+      window.scrollTo(0, 0);
+    });
   }
   async function run(task: () => Promise<void>) {
-    if (busy) return;
+    if (busy || running.current) return;
+    running.current = true;
     setBusy(true);
     setError('');
     setNotice('');
     try { await task(); }
     catch (e) { setError((e as Error).message); }
-    finally { setBusy(false); }
+    finally { running.current = false; setBusy(false); }
   }
   // These author inputs have no draft fields on the main server yet.
   function applyResponse(item: Form) {
@@ -125,6 +139,7 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
     return [publication.check(draft && !data.publication_date), disclosure.check(),
       address.check(draft && !data.contact)].every(Boolean);
   }
+  const issues = step === 2 && form ? submissionIssues(form) : [];
   function next() {
     if (!step && ![validFields(), inputs.check()].every(Boolean)) {
       requestAnimationFrame(() => document.querySelector<HTMLElement>('.wizard-page [aria-invalid=true]')?.focus());
@@ -135,16 +150,17 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
         const problem = detailsError(data);
         if (problem) throw Error(problem);
         await save();
-      } else if (form) {
-        const problem = step === 1 ? packageError(form) : submissionError(form);
+        move(1);
+      } else if (step === 1 && form) {
+        move(2);
+      } else if (step === 2 && form && confirmed) {
+        const [problem] = submissionIssues(form);
         if (problem) throw Error(problem);
-        if (step === 3) {
-          const sent = await submitForm(form.id, form.revision, confirmed);
-          onDone(sent.id);
-          return;
-        }
+        const sent = await submitForm(form.id, form.revision, confirmed);
+        if (sent.id !== form.id || sent.status !== 'submitted')
+          throw Error('Сервер не подтвердил отправку. Проверьте статус в списке заявок.');
+        onDone(sent.id);
       }
-      move(step + 1);
     });
   }
   function attachment(kind: 'material' | 'abstract' | 'research', label: string) {
@@ -183,18 +199,23 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
   return <main className="wizard-page">
     <div className="wizard-header">
       <button className="back-button" disabled={busy} onClick={onCancel}>← Назад к заявкам</button>
-      <h1>{form ? 'Редактирование заявки №' + form.id : 'Новая заявка'}</h1>
+      <h1 ref={heading} tabIndex={-1}>{form ? 'Заявка №' + form.id : 'Новая заявка'}</h1>
     </div>
     {form?.status === 'rejected' && returns.length > 0 && <div className="error-banner">
       <strong>Причина возврата</strong><p>{returns[0].reason}</p>
     </div>}
     {data.original_id && <p>Повторная экспертиза по заявке №{data.original_id}. Приложите новый комплект.</p>}
-    <div className="wizard-steps">
-      {STEPS.map((label, i) => <div key={label} aria-current={i === step ? 'step' : undefined} className={'wizard-step ' + (i === step ? 'active' : i < step ? 'done' : '')}>
-        <span className="wizard-step-number" aria-label={i < step ? "Завершено" : undefined}>{i < step ? "✓" : i + 1}</span><span>{label}</span>
-      </div>)}
-    </div>
-    {!USE_MOCK && <p className="hint-text">Контакт, сведения об обучающихся и перевод названия не сохраняются сервером в черновике. При повторном открытии проверьте эти поля.</p>}
+    <ol className="wizard-steps" aria-label="Этапы заявки">
+      {STEPS.map((label, i) => {
+        const incomplete = i === 1 && step === 2 && form && packageError(form);
+        const state = incomplete ? 'incomplete' : i === step ? 'active' : i < step ? 'done' : '';
+        return <li key={label} aria-current={i === step ? 'step' : undefined} className={'wizard-step ' + state}>
+          <span className="wizard-step-number">{incomplete ? '!' : i < step ? '✓' : i + 1}</span>
+          <span>{label}</span>
+        </li>;
+      })}
+    </ol>
+    {!USE_MOCK && step === 0 && <p className="hint-text">Контакт, сведения об обучающихся и перевод названия не сохраняются сервером в черновике. При повторном открытии проверьте эти поля.</p>}
     <fieldset disabled={busy} className="wizard-content">
       {step === 0 && <div className="wizard-panel">
         <h2>Сведения о материале</h2>
@@ -263,7 +284,7 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
         <small className="hint-text">
           {!dateError(date) && 'Осталось рабочих дней: ' + days + '. '}До первого раскрытия нужно не менее 15 рабочих дней. В демо считаются дни с понедельника по пятницу.
         </small>
-        <h2>Автор и соавторы</h2>
+        <h2 ref={authorsHeading} tabIndex={-1}>Автор и соавторы</h2>
         <div className="summary"><p>{author}</p><p>{data.author_organization}</p>{foreign && <p>{AFFILIATION_EN}</p>}</div>
         <label><input type="checkbox" checked={data.student} onChange={e => set('student', e.target.checked)} /> Я обучающийся</label>
         <label className="form-row">Контактный email {data.student ? '' : 'работника @sirius.ru'} *
@@ -279,10 +300,10 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
             <input required maxLength={255} {...inputs.props('org'+i)} value={c.organization} onChange={e => updateCoauthor(i, { organization: e.target.value })} />
             {inputs.hint('org'+i)}
           </label>
-          <label className="form-row">Должность
+          <label className="form-row coauthor-position">Должность
             <input maxLength={255} value={c.work_position} onChange={e => updateCoauthor(i, { work_position: e.target.value })} />
           </label>
-          <div className="request-actions">
+          <div className="coauthor-actions">
             <label><input type="checkbox" checked={!!c.student} onChange={e => updateCoauthor(i, { student: e.target.checked })} /> Обучающийся</label>
             <button className="remove-button" aria-label="Удалить соавтора" onClick={() => set('coauthors', data.coauthors.filter((_, n) => n !== i))}>×</button>
           </div>
@@ -308,37 +329,21 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
         </>}
         <CertificatePanel form={form} onChange={applyResponse} busy={busy} setBusy={setBusy} />
       </div>}
-      {step >= 2 && form && <div className="wizard-panel">
-        <h2>{step === 2 ? 'Проверьте данные' : 'Подтверждение подачи'}</h2>
-        <div className="summary">
-          <p><strong>{data.title}</strong> {foreign && ' / ' + data.russian_title}</p>
-          <p>{materialTypes.find(m => m.code === data.type)?.name} · {data.field} · {data.print_sheets} печ. л.</p>
-          <p>Авторы: {[author, ...data.coauthors.map(c => c.full_name)].join(', ')} · {data.contact}</p>
-          {data.editor && <p>Редактор: {data.editor}</p>}
-          {allStudents(data) && <p>Научный руководитель: {data.supervisor}</p>}
-          <p>{data.publication_place} · публикация {data.publication_date}</p>
-          <p className={days < 15 ? 'critical' : ''}>Первое раскрытие {date} · рабочих дней до раскрытия: {days}</p>
-          <p>Файлы: {form.files.map(f => f.name).join(', ')}</p>
-          <p>Справка v{currentCertificate(form)?.version} · {currentCertificate(form)?.scan?.name}</p>
-          {data.original_id && <p>Изменения: {data.changes}</p>}
-        </div>
-        {step === 3 && <label><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
-          Подтверждаю комплектность, совпадение названий, аффилиации и наличие необходимых подписей.
-          После подачи изменения возможны только при возврате.</label>}
-      </div>}
+      {step === 2 && form && <RequestReview form={form} author={author} issues={issues}
+        edit={move} confirmed={confirmed} onConfirm={setConfirmed} />}
     </fieldset>
     {error && <div className="error" role="alert">{error}</div>}
-    {(notice || busy) && <p role="status">{busy ? 'Сохранение…' : notice}</p>}
+    {(notice || busy) && <p role="status">{busy ? (step === 2 ? 'Отправка заявки…' : 'Сохранение…') : notice}</p>}
     <div className="wizard-footer">
-      {step > 0 && <button className="back-button" disabled={busy} onClick={() => move(step - 1)}>← Назад</button>}
+      {step > 0 && <button className="back-button" disabled={busy} onClick={() => move(step === 2 ? 1 : 0)}>← Назад</button>}
       <div className="spacer" />
       {step === 0 && <button className="save-draft-button" disabled={busy} onClick={() => run(async () => {
         if (!validFields(true)) return;
         const saved = await save();
         setNotice('Изменения в заявке №' + saved.id + ' сохранены');
       })}>Сохранить черновик</button>}
-      <button className="new-request-button" disabled={busy || (step === 3 && !confirmed)} onClick={next}>
-        {step === 3 ? 'Отправить заявку' : 'Далее →'}
+      <button className="new-request-button" disabled={busy || (step === 2 && (!confirmed || !!issues.length))} onClick={next}>
+        {step === 2 ? 'Отправить заявку' : 'Далее →'}
       </button>
     </div>
   </main>;

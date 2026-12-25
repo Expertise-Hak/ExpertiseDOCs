@@ -108,19 +108,32 @@ export function detailsError(d: FormDraft, submitted = false) {
   return Object.values(authorIssues(d, submitted))[0] || dateError(d.publication_date) || draftError(d) || emailError(d.contact, !d.student);
 }
 
-export function packageError(f: Form) {
-  if (!f.files.some(x => x.type === 'material')) return 'Загрузите материал Word';
-  if (f.language !== 'ru' && !f.files.some(x => x.type === 'abstract')) return 'Приложите русский реферат';
+function packageIssues(f: Form) {
+  const issues: string[] = [];
+  if (!f.files.some(x => x.type === 'material')) issues.push('Загрузите материал Word');
+  if (f.language !== 'ru' && !f.files.some(x => x.type === 'abstract')) issues.push('Приложите русский реферат');
   const cert = currentCertificate(f);
-  if (!cert?.signed_at || !cert.scan) return 'Сформируйте и подпишите актуальную справку, загрузите скан';
-  return '';
+  if (!cert) issues.push('Сформируйте актуальную авторскую справку');
+  else if (!cert.signed_at) issues.push('Подпишите справку и зафиксируйте подписание');
+  if (!cert?.scan) issues.push('Загрузите скан подписанной справки');
+  return issues;
+}
+
+export function packageError(f: Form) {
+  return packageIssues(f)[0] || '';
+}
+
+export function submissionIssues(f: Form) {
+  const d = draftOf(f);
+  const issues = [...Object.values(authorIssues(d)), dateError(d.publication_date), draftError(d),
+    emailError(d.contact, !d.student), ...packageIssues(f)];
+  if (workingDays(d.first_disclosure_date || d.publication_date) < 15)
+    issues.push('До первого раскрытия должно оставаться не менее 15 рабочих дней');
+  return [...new Set(issues.filter(Boolean))];
 }
 
 export function submissionError(f: Form) {
-  const d = draftOf(f);
-  return detailsError(d) || packageError(f) ||
-    (workingDays(d.first_disclosure_date || d.publication_date) < 15
-      ? 'До первого раскрытия должно оставаться не менее 15 рабочих дней' : '');
+  return submissionIssues(f)[0] || '';
 }
 
 export const memoStages: Record<Memo['stage'], string> = {
