@@ -1,0 +1,28 @@
+.account-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px; margin-top: 20px; }
+.user-roster, .workspace-section { min-width: 0; }
+.workspace-section { margin-top: 24px; }
+.account-card { min-width: 0; border: 1px solid var(--border); border-top: 3px solid var(--brand-cyan); padding: 20px; border-radius: 8px; background: var(--surface); overflow-wrap: anywhere; }
+.account-card h3 { color: var(--brand-navy); line-height: 1.5; }
+.account-card > .status-badge { margin-bottom: 12px; }
+.account-card p { margin: 8px 0; line-height: 1.6; }
+.account-card small { display: block; color: var(--text-muted); margin-top: 16px; }
+.account-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; margin-top: 16px; }
+.account-controls .form-row { margin: 0; }
+.account-controls .sec-check { grid-column: 1 / -1; }
+.account-controls > button { font-size: var(--font-small); }
+.admin [hidden] { display: none !important; }
+.admin .requests-header { padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+.workspace-eyebrow { color: var(--text-muted); font-size: var(--font-small); margin-bottom: 8px; }
+.workspace-description { color: var(--text-muted); max-width: 52rem; margin-top: 12px; }
+.workspace-section-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.workspace-count { color: var(--text-muted); }
+.directory-create { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding: 20px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.directory-create .form-row { flex: 1 1 280px; margin: 0; }
+.directory-list { list-style: none; padding: 0; }
+.directory-list li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; border-bottom: 1px solid var(--border); padding: 16px 0; }
+.directory-list li strong { flex: 1 1 240px; }
+@media (max-width: 390px) {
+  .account-card { padding: 14px; }
+  .account-controls { grid-template-columns: minmax(0, 1fr); }
+  .account-controls > button { width: 100%; }
+}

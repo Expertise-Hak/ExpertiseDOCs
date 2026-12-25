@@ -22,6 +22,7 @@ export default defineConfig({
   projects: [
     { name: 'demo', testMatch: '**/demo.spec.ts', use: { baseURL: demoUrl } },
     { name: 'real-adapters', testMatch: '**/adapters.spec.ts', use: { baseURL: realAdapterUrl } },
+    { name: 'admin-real', testMatch: '**/admin.spec.ts', use: { baseURL: realAdapterUrl } },
     ...(liveUrl ? [{ name: 'live', testMatch: '**/live.spec.ts', use: { baseURL: liveUrl } }] : []),
   ],
   webServer: {
