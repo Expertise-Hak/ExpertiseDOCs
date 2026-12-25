@@ -211,7 +211,9 @@ def set_chair(user_id: int, data: ChairChange, db: Session = Depends(get_db),
 
 @app.get('/admin/users', tags=['Admin'], summary='Список пользователей')
 def get_users(db: Session = Depends(get_db), user: User = Depends(require_role('admin'))):
-    return [{"id": item.id, "full_name": item.full_name, "role": item.role, "status": item.status}
+    return [{"id": item.id, "full_name": item.full_name, "email": item.email,
+             "role": item.role.code if item.role else None, "status": item.status,
+             "last_login": item.last_login}
             for item in db.query(User).order_by(User.full_name).all()]
 
 

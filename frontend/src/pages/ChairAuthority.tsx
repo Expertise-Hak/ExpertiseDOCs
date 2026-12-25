@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { apiRequest } from '../api/client';
 import { DashboardPage } from './DashboardPage';
+import { UserRoster } from './UserRoster';
 
 interface Profile {
   id: number;
@@ -48,9 +49,11 @@ export function ChairAuthority() {
     <DashboardPage busy={busy} />
     <main className="requests-page secretary admin">
       <div className="requests-header">
-        <h1>Полномочия председателя</h1>
+        <h1>Пользователи и полномочия</h1>
         <button className="save-draft-button" disabled={busy} onClick={() => refresh()}>Обновить</button>
       </div>
+      <UserRoster />
+      <h2>Полномочия председателя</h2>
       <p>Выдайте эксперту право быть председателем. Для конкретной заявки председателя выбирает секретарь.</p>
       <label className="form-row">Поиск по ФИО или подразделению
         <input type="search" value={search} onChange={e => setSearch(e.target.value)} />
