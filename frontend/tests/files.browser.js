@@ -1,5 +1,5 @@
 // Real adapters on a fresh isolated Vite origin. Every request, including object downloads, is intercepted.
-import { USE_MOCK, getToken, setToken } from '../src/api/client';
+import { getToken, setToken } from '../src/api/client';
 import { formsApiReal as author, attachDocument, detachFile } from '../src/api/forms.real';
 import { secretaryReal } from '../src/api/secretary.real';
 import { expertReal } from '../src/api/expert.real';
@@ -8,7 +8,7 @@ import { checkFile } from '../src/api/authorRules';
 import { generateConclusionDOCX } from '../src/api/certificate';
 
 export async function testFiles() {
-  if (USE_MOCK || getToken() || !document.querySelector('.login-card')) throw Error('Start on a fresh Real origin');
+  if (getToken() || !document.querySelector('.login-card')) throw Error('Start on a fresh signed-out origin');
   const original = window.fetch;
   let checks = 0;
   function check(condition, name) {
@@ -123,8 +123,9 @@ export async function testFiles() {
     if (path === '/secretary/forms/8/returns' && role === 'IECC_secretary') return json([]);
     if (path === '/expert/assignments/17' && role === 'expert') return json({assignment_id:17, form:card});
     if (path.startsWith('/files/')) {
+      check(path === (role === 'expert' ? '/files/1?preview=true' : '/files/1'), 'role-scoped file URL');
       downloads++;
-      const file = data.get(Number(path.split('/').pop()));
+      const file = data.get(Number(path.split('/')[2].split('?')[0]));
       if (!file) return json({},404);
       return new Response(file,{headers:{'Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(file.name)}});
     }
