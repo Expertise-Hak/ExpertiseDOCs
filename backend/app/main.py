@@ -1130,6 +1130,18 @@ def return_form(form_id: int, data: ReturnRequest, db: Session = Depends(get_db)
     return serialize_form(db, form)
 
 
+def commission_limits(route: str) -> tuple[int, int]:
+    prefix = {"А": "COMMISSION_A", "Б": "COMMISSION_B"}[route]
+    try:
+        minimum = int(os.getenv(prefix + "_MINIMUM", "3"))
+        quorum = int(os.getenv(prefix + "_QUORUM", "2"))
+        if 1 <= quorum <= minimum:
+            return minimum, quorum
+    except ValueError:
+        pass
+    raise HTTPException(503, "Проверьте настройки состава и кворума комиссии")
+
+
 @app.post('/secretary/forms/{form_id}/assign', tags=['Secretary'], summary='Назначить экспертов')
 def assign_experts(form_id: int, data: AssignExperts, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
     form = db.query(Form).filter(Form.id == form_id).with_for_update(of=Form).first()
@@ -1175,12 +1187,17 @@ def assign_experts(form_id: int, data: AssignExperts, db: Session = Depends(get_
            or normalized_name(item.user.full_name) in excluded_names for item in experts):
         raise HTTPException(409, "Нельзя назначить автора, соавтора или редактора")
 
+    route = ROUTE_EVENTS[route_event(field)]
+    minimum, quorum = commission_limits(route)
+    if len(experts) < minimum:
+        raise HTTPException(409, f"Для маршрута {route} требуется минимум {minimum} экспертов")
     for expert in experts:
         db.add(FormAssignment(form_id=form_id, expert_id=expert.id, assigned_by=user.id))
     old_status = form.status
     form.status = FormStatus.UNDER_REVIEW
     form.updated_at = datetime.now(timezone.utc)
-    record_form_event(db, form, user.id, "experts_assigned", old_status, FormStatus.UNDER_REVIEW)
+    record_form_event(db, form, user.id, "experts_assigned", old_status, FormStatus.UNDER_REVIEW,
+                      f"Маршрут {route}. Назначено {len(experts)}, минимум {minimum}, кворум {quorum}.")
     db.commit()
     return {"form_id": form_id, "assigned_expert_ids": expert_ids}
 
