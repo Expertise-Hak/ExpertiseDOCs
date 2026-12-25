@@ -1,0 +1,33 @@
+#!/bin/bash
+set -euo pipefail
+export LC_ALL=C
+umask 077
+
+trusted=/etc/expertisedocs/staging
+self=/usr/local/sbin/expertisedocs-staging-deploy
+[[ $EUID == 0 ]] || exit 1
+
+if (( $# == 0 )); then
+  # The restricted sudo rule accepts no arguments. The gate submits one SHA.
+  if ! IFS= read -r -t 5 -n 41 sha || [[ ! $sha =~ ^[0-9a-f]{40}$ ]]; then
+    printf '%s\n' 'Некорректный SHA релиза.' >&2
+    exit 2
+  fi
+  unit="expertisedocs-staging-$sha.service"
+  printf 'Журнал развёртывания: journalctl -u %s\n' "$unit"
+  # A system service keeps running if the SSH session is disconnected.
+  exec /usr/bin/systemd-run --wait --collect --unit="$unit" --property=Type=exec "$self" --worker "$sha"
+fi
+
+[[ $# == 2 && $1 == --worker && $2 =~ ^[0-9a-f]{40}$ ]] || exit 2
+sha=$2
+cd "$trusted" || exit 1
+exec 8>"$trusted/.queue.lock"
+/usr/bin/flock -w 900 8 || { printf '%s\n' 'Другой выпуск всё ещё выполняется.' >&2; exit 1; }
+
+IFS= read -r project < compose-project || exit 1
+[[ $project =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { printf '%s\n' 'Некорректное имя Compose-проекта.' >&2; exit 1; }
+/usr/local/libexec/expertisedocs-dev-tip "$sha" || exit 1
+exec /usr/bin/env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C \
+  COMPOSE_PROJECT_NAME="$project" EXPERTISEDOCS_REQUIRE_DEV_TIP=1 \
+  /bin/bash "$trusted/scripts/deploy.sh" "$sha"

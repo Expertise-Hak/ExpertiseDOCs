@@ -9,6 +9,19 @@ export interface User {
   role: Role;
 }
 
+export interface RegisterRequest {
+  full_name: string;
+  email: string;
+  password: string;
+}
+
+export interface RegisterResponse {
+  id: number;
+  full_name: string;
+  email: string;
+  role: string | null;
+}
+
 export interface LoginResponse {
   access_token: string;
   refresh_token: string;
