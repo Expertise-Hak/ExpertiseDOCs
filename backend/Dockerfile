@@ -13,7 +13,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY ./app ./app
 COPY ./migrations ./migrations
-COPY migrate.py entrypoint.sh ./
+COPY migrate.py entrypoint.sh create_admin.py ./
 RUN mkdir -p /app/storage
 VOLUME ["/app/storage"]
 
