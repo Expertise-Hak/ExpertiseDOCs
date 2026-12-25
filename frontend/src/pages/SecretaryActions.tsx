@@ -16,8 +16,9 @@ export interface ActionProps {
   run: (cmd: Command, confirmation?: string) => void;
 }
 
-export function ConclusionDraft({ id }: { id: number }) {
-  const [text, setText] = useState('');
+export function ConclusionDraft({ form }: { form: Form }) {
+  const id = form.id;
+  const [text, setText] = useState(form.conclusion_drafts?.[0]?.content ?? '');
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState<number>();
   const [error, setError] = useState('');
@@ -33,7 +34,10 @@ export function ConclusionDraft({ id }: { id: number }) {
   }
   return <section className="request-card">
     <h2>Черновик заключения</h2>
-    <p className="hint-text">Сервер создаёт новую версию. Чтение мнений, повторное открытие черновика, регистрация и утверждение пока недоступны.</p>
+    <p className="hint-text">Сохранение создаёт новую версию. Черновик не является утверждённым заключением.</p>
+    {form.conclusion_drafts?.map(d => <details key={d.version}>
+      <summary>Черновик №{d.version}</summary><p style={{whiteSpace:'pre-wrap'}}>{d.content}</p>
+    </details>)}
     <label className="form-row">Текст заключения *
       <textarea required value={text} disabled={busy} onChange={e => { setText(e.target.value); setVersion(undefined); }} />
     </label>

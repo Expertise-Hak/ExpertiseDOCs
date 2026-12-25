@@ -115,6 +115,10 @@ export interface Form {
   };
   active_fields?: Field[];
   event_id?: number;
+  opinions?: { version: number; recorded_at: string; opinion: {
+    author: string; reason: string; decision: string; missing: string; wording: Record<string,string>;
+  } }[];
+  conclusion_drafts?: { version: number; content: string }[];
   coauthors: Coauthor[];
   files: FormFile[];
   created_at: string;

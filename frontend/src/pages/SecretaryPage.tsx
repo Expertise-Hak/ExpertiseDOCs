@@ -1,3 +1,4 @@
+import { decisions } from '../api/expertRules';
 import { useEffect, useRef, useState } from 'react';
 import { currentCertificate } from '../api/authorRules';
 import { USE_MOCK } from '../api/client';
@@ -191,7 +192,17 @@ export function SecretaryPage() {
           {!USE_MOCK && ['submitted','values_check'].includes(selected.status) && (!selected.revision || !selected.certificates?.length) &&
             <p className="hint-text">Для проверки нужна зафиксированная подача со справкой. Обновите карточку или верните заявку автору.</p>}
           {!USE_MOCK && selected.status === 'accepted' && <RouteSelection key={selected.event_id} f={selected} run={run} />}
-          {!USE_MOCK && selected.status === 'awaiting_approvement' && <ConclusionDraft id={selected.id} />}
+          {!!selected.opinions?.length && <section className="request-card">
+            <h2>Подтверждённые мнения</h2>
+            {selected.opinions.map(({opinion, version, recorded_at}, index) => <details key={index}>
+              <summary>{opinion.author} · {decisions[opinion.decision]}</summary>
+              <p>Версия {version} · {new Date(recorded_at).toLocaleString('ru')}</p>
+              {Object.entries(opinion.wording).map(([code, label]) => <p key={code}>{code} — {label}</p>)}
+              <p>Обоснование: {opinion.reason}</p>
+              {opinion.missing && <p>Недостающие сведения: {opinion.missing}</p>}
+            </details>)}
+          </section>}
+          {!USE_MOCK && selected.status === 'awaiting_approvement' && <ConclusionDraft key={selected.id} form={selected} />}
           {(['submitted','values_check'].includes(selected.status) || (!USE_MOCK && selected.status === 'accepted')) && <Inspection f={selected} run={run} />}
           {USE_MOCK && <>
             {selected.status === 'accepted' && <Assignment f={selected} run={run} />}

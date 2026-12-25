@@ -1,3 +1,4 @@
+import { decisions, opinionText, reviewErrors, originalClauses } from '../api/expertRules';
 import type { ServerDraft } from '../api/expert.interface';
 import { useEffect, useRef, useState } from 'react';
 import { reviewOptions, saveReview, type ReviewOption } from '../api/expert.real';
@@ -13,6 +14,15 @@ export function ServerReview({ id, draft, lock, onSubmitted }: Props) {
   const [options, setOptions] = useState<ReviewOption[]>();
   const [ids, setIds] = useState<number[]>(draft?.option_ids ?? []);
   const [reason, setReason] = useState(draft?.reason ?? '');
+  const [decision, setDecision] = useState(draft?.decision ?? '');
+  const [missing, setMissing] = useState(draft?.missing ?? '');
+  const chosen = options?.filter(item => ids.includes(item.id)) ?? [];
+  const wording = Object.fromEntries(chosen.map(o => [o.code, o.label + (o.description ? ' — ' + o.description : '')]));
+  const codes = Object.keys(wording);
+  const input = { codes, decision, reason, missing };
+  const supported = codes.every(code => Object.prototype.hasOwnProperty.call(originalClauses, code)) && chosen.length === ids.length &&
+    (!decision || Object.prototype.hasOwnProperty.call(decisions, decision));
+  const issue = supported ? Object.values(reviewErrors(input)).find(Boolean) : 'Проверьте действующие пункты А–Ж';
   const revision = useRef(draft?.updated_at ?? null);
   const [error, fail] = useState('');
   const [saved, setSaved] = useState(!!draft);
@@ -32,13 +42,13 @@ export function ServerReview({ id, draft, lock, onSubmitted }: Props) {
 
   async function save(submit: boolean) {
     if (pending.current || !confirm(submit
-      ? 'Отправить мнение и завершить назначение? Изменить мнение после отправки нельзя.'
+      ? 'Подтвердить мнение от своего имени и завершить назначение? Изменить мнение после отправки нельзя.'
       : 'Сохранить текущие данные вместо предыдущего черновика?')) return;
     pending.current = true;
     lock(true);
     fail('');
     try {
-      revision.current = await saveReview(id, ids, reason, submit, revision.current);
+      revision.current = await saveReview(id, ids, reason, submit, revision.current, { decision, missing: codes.includes('Ж') ? missing : '', wording });
       if (submit) await onSubmitted();
       else setSaved(true);
     } catch (e) {
@@ -56,7 +66,7 @@ export function ServerReview({ id, draft, lock, onSubmitted }: Props) {
     {!options && error && <button onClick={() => setRetry(retry + 1)}>Повторить загрузку</button>}
     {options?.length === 0 && <p className="empty-state">Нет активных пунктов экспертизы. Обратитесь к секретарю.</p>}
     {!!options?.length && <>
-      <p className="hint-text">Для отправки выберите хотя бы один пункт. Сохранённое мнение можно продолжить при следующем открытии назначения.</p>
+      <p className="hint-text">Выберите применимые пункты. Черновик виден только вам. После подтверждения изменить мнение нельзя.</p>
       {ids.some(id => !options.some(o => o.id === id)) && <p role="alert">
         Часть критериев больше не действует. Пересмотрите выбор.
         <button onClick={() => {
@@ -74,9 +84,24 @@ export function ServerReview({ id, draft, lock, onSubmitted }: Props) {
       <label className="form-row">Обоснование
         <textarea maxLength={4000} value={reason} onChange={event => { setReason(event.target.value); setSaved(false); }} />
       </label>
+      {codes.includes('Ж') && <label className="form-row">Каких сведений не хватает?
+        <textarea maxLength={4000} value={missing} onChange={event => { setMissing(event.target.value); setSaved(false); }} />
+      </label>}
+      <label className="form-row">Итоговое решение
+        <select value={decision} onChange={event => { setDecision(event.target.value); setSaved(false); }}>
+          <option value="">Выберите решение</option>
+          {Object.entries(decisions).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+        </select>
+      </label>
+      {supported && codes.length > 0 && <section>
+        <h3>Текст мнения</h3>
+        <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{opinionText(input, wording)}</p>
+      </section>}
+      {issue && <p role="status">{issue}</p>}
+      <p className="hint-text">Подтверждение в аккаунте фиксирует ваше имя, время и версию мнения. Оно не заменяет юридически значимую электронную подпись.</p>
       <div className="request-actions">
         <button disabled={saved || (!ids.length && !reason.trim())} onClick={() => save(false)}>Сохранить черновик</button>
-        <button className="new-request-button" disabled={!ids.length} onClick={() => save(true)}>Отправить мнение</button>
+        <button className="new-request-button" disabled={!!issue} onClick={() => save(true)}>Отправить мнение</button>
       </div>
       {saved && <p role="status">Черновик сохранён</p>}
     </>}
