@@ -13,6 +13,7 @@ interface Profile {
 }
 
 export function ChairAuthority() {
+  const [section, setSection] = useState<'users' | 'fields' | 'chairs'>('users');
   const [people, setPeople] = useState<Profile[]>([]);
   const [search, setSearch] = useState('');
   const [busy, setBusy] = useState(true);
@@ -38,7 +39,6 @@ export function ChairAuthority() {
       setPeople(await apiRequest<Profile[]>('/admin/chairs', { cache: 'no-store' }));
     } catch (e) {
       setError((e as Error).message);
-      setPeople([]);
     } finally {
       pending.current = false;
       setBusy(false);
@@ -47,30 +47,43 @@ export function ChairAuthority() {
   useEffect(() => { void refresh(); }, []);
   const rows = people.filter(p => [p.full_name, p.subdivision].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
   return <>
-    <DashboardPage busy={busy} />
+    <DashboardPage items={[
+      { label: 'Пользователи', active: section === 'users', action: () => setSection('users') },
+      { label: 'Направления', active: section === 'fields', action: () => setSection('fields') },
+      { label: 'Председатели', active: section === 'chairs', action: () => setSection('chairs') },
+    ]} />
     <main className="requests-page secretary admin">
       <div className="requests-header">
-        <h1>Пользователи и полномочия</h1>
-        <button className="save-draft-button" disabled={busy} onClick={() => refresh()}>Обновить</button>
+        <div><p className="workspace-eyebrow">Администрирование</p>
+          <h1>{section === 'users' ? 'Пользователи' : section === 'fields' ? 'Направления экспертизы' : 'Полномочия председателя'}</h1>
+          <p className="workspace-description">{section === 'users' ? 'Учётные записи, роли и состояние доступа к системе.' : section === 'fields' ?
+            'Справочник для заявок и выбора маршрута экспертизы.' : 'Эксперты, которым можно поручить утверждение общего заключения.'}</p>
+        </div>
       </div>
-      <UserRoster />
-      <AdminFields />
-      <h2>Полномочия председателя</h2>
-      <p>Выдайте эксперту право быть председателем. Для конкретной заявки председателя выбирает секретарь.</p>
+      <div hidden={section !== 'users'}><UserRoster /></div>
+      <div hidden={section !== 'fields'}><AdminFields /></div>
+      <div hidden={section !== 'chairs'}>
+      <section className="request-card">
+      <div className="workspace-section-heading"><h2>Доступные эксперты</h2>
+        <button className="save-draft-button" disabled={busy} onClick={() => refresh()}>Обновить экспертов</button></div>
+      <p className="hint-text">Право выдаёт администратор. Председателя конкретной комиссии выбирает секретарь.</p>
       <label className="form-row">Поиск по ФИО или подразделению
         <input type="search" value={search} onChange={e => setSearch(e.target.value)} />
       </label>
       {busy && <p role="status">Обработка…</p>}
-      {notice && <p role="status">{notice}</p>}
-      {error && <p role="alert">{error}</p>}
-      {!busy && !error && !rows.length && <p>Эксперты не найдены</p>}
-      {rows.map(p => <section key={p.id} className="request-card">
-        <h2>{p.full_name}</h2>
-        <p>{p.subdivision} · {p.enabled ? 'Может быть председателем' : 'Эксперт'}</p>
+      {notice && <p role="status" className="sec-notice">{notice}</p>}
+      {error && <p role="alert" className="error">{error} Обновите экспертов и повторите действие.</p>}
+      {!busy && !error && !rows.length && <p className="empty-state">{search ? 'По вашему запросу экспертов нет. Измените поиск.' : 'Нет активных профилей экспертов.'}</p>}
+      <div className="account-grid">{rows.map(p => <article key={p.id} className="account-card">
+        <span className={'status-badge ' + (p.enabled ? 'tone-success' : 'tone-neutral')}>{p.enabled ? 'Может быть председателем' : 'Эксперт'}</span>
+        <h3>{p.full_name}</h3>
+        <p>{p.subdivision || 'Подразделение не указано'}</p>
         <button className="save-draft-button" disabled={busy} onClick={() => refresh(p)}>
           {p.enabled ? 'Отозвать полномочия' : 'Выдать полномочия'}
         </button>
-      </section>)}
+      </article>)}</div>
+      </section>
+      </div>
     </main>
   </>;
 }
