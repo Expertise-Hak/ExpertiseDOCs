@@ -2,7 +2,7 @@
 .start-inner { width:min(1160px, 88%); margin-inline:auto; }
 .start-bar, .start-bar nav { display:flex; align-items:center; justify-content:space-between; }
 .start-bar { min-height:92px; gap:20px; }
-.start-bar img { width:146px; height:auto; }
+.start-bar .university-logo { width:170px; height:auto; margin-left:-12px; }
 .start-bar nav { gap:36px; }
 .start-bar button { padding:0; border:none; background:none; font-size:14px; font-weight:600; color:var(--brand-navy); text-decoration:none; padding-block:12px; }
 .start-bar button:hover:enabled { background:none; text-decoration:underline; text-underline-offset:5px; }
@@ -50,7 +50,7 @@
   .start-inner { width:min(92%,560px); }
   .start-layout { display:flex; flex-direction:column; padding:28px 0 36px; gap:22px; }
   .start-bar { min-height:72px; }
-  .start-bar img { width:112px; }
+  .start-bar .university-logo { width:136px; }
   .start-bar button { font-size:13px; }
   .start-bar button:first-child { display:none; }
   .start-intro { padding:0; width:100%; }
@@ -67,5 +67,5 @@
 @media(max-width:360px){
   .start .login-card { padding:16px; }
   .start-bar { gap:6px; }
-  .start-bar img { width:100px; }
+  .start-bar .university-logo { width:124px; }
 }

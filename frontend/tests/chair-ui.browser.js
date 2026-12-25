@@ -104,11 +104,26 @@ export async function testChairUI(withAdmin = false) {
     await click('Далее');
     await upload(0,word,'example.docx');
     await click('Сформировать справку');
+    await until(()=>document.querySelector('.certificate-preview[src^="blob:"]'),'certificate PDF preview');
+    for (const extension of ['PDF', 'DOCX']) {
+      if (!all('.certificate-actions button').some(b => b.textContent === 'Скачать ' + extension))
+        throw Error('Missing certificate download: ' + extension);
+    }
     await tick();
     await click('Зафиксировать подписание');
     await upload(1,scan,'example.pdf');
     await click('Далее');
+    await expect('Проверка и отправка');
+    if (all('.wizard-step').length !== 3 || !visible('Отправить заявку') || visible('Далее →'))
+      throw Error('Expected the combined final step');
+    await click('Изменить авторов');
+    await until(()=>document.activeElement?.textContent === 'Автор и соавторы', 'authors focus');
+    if (all('[placeholder="Название материала"]')[0].value !== title) throw Error('Lost review data');
     await click('Далее');
+    await expect('example.pdf');
+    await click('Далее');
+    await expect('Проверка и отправка');
+    await until(()=>document.querySelector('.review-confirm input:enabled'),'confirmation');
     await tick();
     await click('Отправить заявку');
     await expect('На проверке');
@@ -204,8 +219,10 @@ export async function testChairUI(withAdmin = false) {
     await click('Сформировать PDF и DOCX');
     await expect('Такой даты не существует');
     const number = document.querySelector('input[maxlength="50"]');
-    const date = document.querySelector('[data-date]');
-    if (number.value!=='UI-31' || (innerWidth>=768 && number.getBoundingClientRect().top!==date.getBoundingClientRect().top))
+    const date = document.querySelector('[data-date]').closest('.date-control');
+    const numberBox = number.getBoundingClientRect();
+    const dateBox = date.getBoundingClientRect();
+    if (number.value!=='UI-31' || (innerWidth>=768 && (numberBox.top!==dateBox.top || numberBox.bottom!==dateBox.bottom)))
       throw Error('registration alignment or number');
     await fill('[data-date]','23.12.2026');
     await fill('textarea','Публикация запрещена');

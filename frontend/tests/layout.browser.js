@@ -51,12 +51,21 @@ export async function testLayout() {
   let shift = 0;
   async function check(name,selector,verify) {
     await until(()=>one(selector),name);
+    await until(()=>one('.university-logo')?.naturalWidth === 736,name + ' logo loaded');
     await doc().fonts.ready;
     assert(doc().fonts.check('600 14px Montserrat','Экспертиза'),'font');
     for(const viewport of sizes) {
       await size(viewport);
       const root = doc().documentElement;
       const label = name+' '+viewport[0];
+      const logos = all('.university-logo');
+      const img = logos[0];
+      const style = frame.contentWindow.getComputedStyle(img);
+      const w = img.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const h = img.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+      assert(logos.length === 1 && img.alt && img.naturalHeight === 271 && w > 90 && Math.abs(h - w * 271 / 736) < 1,
+        label + ' logo aspect');
+      assert(['Top','Right','Bottom','Left'].every(side=>parseFloat(style['padding'+side])>=12),label+' logo padding');
       if(verify) await verify(viewport[0]);
       const over = all('input:not([type=date]),textarea,select,button,table,.field-error,h1,h2,.request-card').find(el=>{
         const r = el.getBoundingClientRect();
@@ -88,6 +97,7 @@ export async function testLayout() {
     const title = one('.request-title');
     title.textContent = 'ДлинноеНазвание'.repeat(60);
     await check('author','.request-row');
+    assert(!one('.dashboard-nav, .menu-toggle') && one('h1').textContent==='Мои заявки','author heading without tabs');
     await type(one('input[type=search]'),'несуществующееназвание');
     await check('empty','.empty-state');
     await click('Сбросить');
@@ -95,6 +105,11 @@ export async function testLayout() {
     await click('Новая заявка');
     await until(()=>one('[data-date]'),'wizard');
     const [first,second] = all('[data-date]');
+    const styleOf = el => frame.contentWindow.getComputedStyle(el);
+    for (const control of [one('.date-trigger'), first]) {
+      control.focus();
+      assert(styleOf(first.parentElement).outlineWidth==='2px' && styleOf(control).outlineStyle==='none','shared date focus');
+    }
     first.focus();
     await type(first,'31.02');
     assert(!one('.field-error'),'premature validation');
@@ -103,6 +118,7 @@ export async function testLayout() {
     assert(one('.field-error').textContent==='Укажите дату полностью','unfinished');
     await type(first,'31.02.2027');
     assert(one('.field-error').textContent==='Такой даты не существует','invalid date');
+    assert(styleOf(first.parentElement).borderColor===styleOf(one('.field-error')).color,'shared date error');
     await type(first,'29.02.2032');
     assert(!one('.field-error'),'correction');
     const top = el => el.getBoundingClientRect().top + frame.contentWindow.scrollY;
@@ -122,14 +138,42 @@ export async function testLayout() {
     assert(publication.min && disclosure.min===publication.min && disclosure.max==='2032-02-29','picker boundaries');
     await type(publication,'2032-03-01');
     assert(first.value==='01.03.2032' && disclosure.max==='2032-03-01','calendar selection');
+    await click('Добавить соавтора');
+    await click('Добавить соавтора');
     await click('Далее');
     await check('wizard errors','.field-error',width=>{
+      assert(all('.coauthor-position').length===2,'two coauthors');
+      for (const label of all('.coauthor-position')) {
+        const input = label.querySelector('input');
+        const actions = label.nextElementSibling;
+        assert(label.parentElement.querySelector('.field-error'),'coauthor error');
+        assert(Math.abs(top(input)-top(label)-parseFloat(styleOf(label).lineHeight)-8)<1,'position gap');
+        if (width>=768) assert(Math.abs(top(input)-top(actions))<1,'position actions alignment');
+      }
       const [a,b] = all('.author-grid select');
       if(width>=768) assert(top(a)===top(b),'select alignment');
       assert(a.getAttribute('aria-invalid')==='true','required select');
     });
-    await click('Авторская справка');
+    assert(!all('nav button').some(b=>b.textContent.includes('Авторская справка')),'no standalone certificate');
+    for (const remove of all('.coauthor-actions button').reverse()) { remove.click(); await pause(); }
+    for (const [select, value] of [[one('.wizard-page select'),'article'],[one('select[name=field]'),'Математическая робототехника']]) {
+      select.value = value;
+      select.dispatchEvent(new frame.contentWindow.Event('change',{bubbles:true}));
+      await pause();
+    }
+    await type(one('input[placeholder="Название материала"]'),'ДлинноеНазвание'.repeat(30));
+    await type(one('input[inputmode=decimal]'),'1.5');
+    await type(one('input[placeholder^="Журнал"]'),'Учебный журнал');
+    await type(one('input[type=email]'),'test@sirius.ru');
+    await click('Далее');
     await check('certificate','.certificate-card');
+    await click('Далее');
+    await until(()=>one('.review-files dd'),'review');
+    one('.review-files dd').textContent = 'ДлинноеИмяФайла'.repeat(15)+'.docx';
+    await check('review','.review-confirm',()=>{
+      assert(all('.wizard-step').length===3 && one('.wizard-step:last-child[aria-current=step]'),'three steps');
+      assert(one('.review-confirm input').disabled && one('.wizard-footer .new-request-button').disabled,'incomplete package');
+    });
     await open('secretary','.request-row');
     await check('registry','.request-row');
     await click('№1');

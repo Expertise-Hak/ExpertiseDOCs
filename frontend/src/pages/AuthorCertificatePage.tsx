@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { listMyForms, getForm, generateCertificate, signCertificate, downloadFile, uploadFile } from '../api/forms';
+import { generateCertificate, signCertificate, downloadFile, uploadFile } from '../api/forms';
 import { downloadBlob } from '../api/download';
-import { editable, currentCertificate, detailsError, draftOf, allStudents } from '../api/authorRules';
+import { currentCertificate, detailsError, draftOf, allStudents } from '../api/authorRules';
 import type { Form } from '../types';
 import { FileUpload } from './FileUpload';
 import { DocumentActions } from './DocumentPreview';
@@ -74,7 +74,7 @@ export function CertificatePanel({ form, onChange, busy, setBusy }: PanelProps) 
       <Preview key={cert.pdf} id={form.id} pdf={cert.pdf} />
       {!cert.signed_at ? <>
         <p>Распечатайте справку и соберите подписи. В демо фиксируется факт подписания на бумаге.</p>
-        <label><input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)} />
+        <label className="signature-check"><input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)} />
           Название и аффилиация сверены. {allStudents(draft)
             ? 'Подписи обучающегося и научного руководителя получены.' : 'Справка подписана автором.'}</label>
         <button className="save-draft-button" disabled={!checked || busy}
@@ -90,44 +90,4 @@ export function CertificatePanel({ form, onChange, busy, setBusy }: PanelProps) 
     {busy && <p role="status">Обработка…</p>}
     {error && <div role="alert" className="error">{error}</div>}
   </section>;
-}
-
-export function AuthorCertificatePage({ onBack, onEdit }: { onBack: () => void; onEdit: (id: number) => void }) {
-  const [forms, setForms] = useState<Form[]>([]);
-  const [selected, setSelected] = useState<Form>();
-  const [busy, setBusy] = useState(true);
-  const [error, setError] = useState('');
-  async function load(id?: number) {
-    setError('');
-    setSelected(undefined);
-    setBusy(true);
-    try {
-      if (id) {
-        const f = await getForm(id);
-        if (!editable(f)) throw Error('Заявка уже отправлена');
-        setSelected(f);
-      } else setForms((await listMyForms()).filter(editable));
-    } catch (e) { setError((e as Error).message); }
-    finally { setBusy(false); }
-  }
-  useEffect(() => { load(); }, []);
-  return <main className="certificate-page">
-    <div className="wizard-header">
-      <button className="back-button" onClick={onBack}>← Назад</button>
-      <h1>Авторская справка</h1>
-    </div>
-    <div className="certificate-card">
-      <h2>Выберите черновик или возвращённую заявку</h2>
-      {error && <div className="error" role="alert">{error} <button className="back-button" onClick={() => load()}>Повторить</button></div>}
-      {busy && !selected && <p>Загрузка…</p>}
-      {!busy && !error && !forms.length && <p>Нет доступных заявок. Сначала сохраните черновик.</p>}
-      {!!forms.length && <select aria-label="Заявка" value={selected?.id ?? ''} disabled={busy}
-        onChange={e => load(Number(e.target.value))}>
-        <option value="">Выберите…</option>
-        {forms.map(f => <option key={f.id} value={f.id}>№{f.id} — {f.title || 'Без названия'}</option>)}
-      </select>}
-      {selected && <button className="save-draft-button" disabled={busy} onClick={() => onEdit(selected.id)}>Продолжить в мастере заявки</button>}
-    </div>
-    {selected && <CertificatePanel key={selected.id} form={selected} onChange={setSelected} busy={busy} setBusy={setBusy} />}
-  </main>;
 }
