@@ -7,11 +7,10 @@ import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { RequestsPage } from './pages/RequestsPage';
 import { RequestWizardPage } from './pages/RequestWizardPage';
-import { AuthorCertificatePage } from './pages/AuthorCertificatePage';
 
 const AdminPage = lazy(() => import('./pages/AdminPage'));
 
-type Page = 'requests' | 'wizard' | 'certificate';
+type Page = 'requests' | 'wizard';
 
 function Root() {
   const { user, loading } = useAuth();
@@ -51,10 +50,7 @@ function Root() {
 
   return (
     <>
-      <DashboardPage items={[
-        {label: 'Мои заявки', active: active !== 'certificate', action: () => backToList()},
-        {label: 'Авторская справка', active: active === 'certificate', action: () => { backToList(); setPage('certificate'); }},
-      ]} onLogout={() => backToList()} />
+      <DashboardPage onLogout={() => backToList()} />
       {active === 'requests' && (
         <RequestsPage
           key={user.id}
@@ -71,9 +67,6 @@ function Root() {
           onDone={backToList}
           onCancel={() => backToList()}
         />
-      )}
-      {active === 'certificate' && (
-        <AuthorCertificatePage onBack={() => backToList()} onEdit={openWizard} />
       )}
     </>
   );

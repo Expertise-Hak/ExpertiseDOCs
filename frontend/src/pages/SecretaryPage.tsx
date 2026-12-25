@@ -141,7 +141,7 @@ export function SecretaryPage() {
     });
   }
   return <>
-    <DashboardPage busy={busy} items={(USE_MOCK ? [false,true] : [false]).map(value => ({
+    <DashboardPage busy={busy} items={(USE_MOCK ? [false,true] : []).map(value => ({
       label: value ? 'Реестр ЭЗ и архив' : 'Заявки', active: registry === value,
       action: () => { setRegistry(value); if (selected) load(); },
     }))} />

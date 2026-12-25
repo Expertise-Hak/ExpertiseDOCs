@@ -2,6 +2,7 @@ import { emailError } from '../api/validation';
 import { useFieldError } from './useFieldError';
 import { useEffect, useState } from 'react';
 import { RegisterPage } from './RegisterPage';
+import { UniversityLogo } from './UniversityLogo';
 import type { FormEvent } from 'react';
 import { useAuth } from '../auth/AuthContext';
 import { experts } from '../api/secretaryRules';
@@ -33,12 +34,11 @@ export function LoginPage() {
     <main className="login-page">
       <div className="login-container">
         <header className="login-header">
+          <div className="login-university"><UniversityLogo /></div>
           <h1>Экспертиза-Сириус</h1>
+          <p>Информационная система экспертизы материалов</p>
         </header>
         {signup ? <RegisterPage onManualLogin={registered} /> : <LoginForm created={created} />}
-        <footer className="login-footer">
-          <p>Научно-технологический университет «Сириус»</p>
-        </footer>
       </div>
     </main>
   );
@@ -100,8 +100,8 @@ function LoginForm({ created }: { created: string }) {
   return (
     <form noValidate className="login-card" onSubmit={handleSubmit}>
       <h2>Вход в систему</h2>
-      {created ? <p role="status">Аккаунт создан. Не удалось войти автоматически. Введите пароль для входа.</p> :
-        <p className="card-hint">{USE_MOCK ? 'Демо-режим. Используйте только вымышленные данные.' : 'Введите почту и пароль от своей учётной записи.'}</p>}
+      {created && <p role="status">Аккаунт создан. Не удалось войти автоматически. Введите пароль для входа.</p>}
+      {USE_MOCK && <p className="card-hint">Демо-режим. Используйте только вымышленные данные.</p>}
 
       {USE_MOCK && <button className="save-draft-button" type="button" disabled={loading}
         onClick={toggleProvider} aria-expanded={provider}>Демо-вход · выбрать аккаунт</button>}

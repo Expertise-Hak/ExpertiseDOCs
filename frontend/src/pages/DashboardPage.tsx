@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { roles } from '../api/admin.interface';
 import { useAuth } from '../auth/AuthContext';
+import { UniversityLogo } from './UniversityLogo';
 
 interface NavItem {
   label: string;
@@ -34,7 +35,7 @@ export function DashboardPage({ items = [], busy, chair, onLogout }: Props) {
     <header className="dashboard-header">
       {!!items.length && <button className="menu-toggle" aria-haspopup="dialog"
         onClick={() => drawer.current?.showModal()}>Меню</button>}
-      <div className="dashboard-brand">Экспертиза-Сириус</div>
+      <div className="dashboard-brand"><UniversityLogo /><span>Экспертиза-Сириус</span></div>
       <div className="dashboard-user">
         <strong>{user.full_name || user.email}</strong>
         <span className={'role-badge role-' + role}>{chair ? 'Председатель КВЭК' : roles[user.role] ?? user.role}</span>
@@ -44,7 +45,10 @@ export function DashboardPage({ items = [], busy, chair, onLogout }: Props) {
     {!!items.length && <>
       {navigation}
       <dialog ref={drawer} aria-label="Разделы кабинета">
-        <button className="back-button" onClick={() => drawer.current?.close()}>Закрыть меню</button>
+        <div className="drawer-header">
+          <h2>Разделы кабинета</h2>
+          <button className="back-button" onClick={() => drawer.current?.close()}>Закрыть меню</button>
+        </div>
         {navigation}
       </dialog>
     </>}
