@@ -1,3 +1,4 @@
+import { EditionPanel } from './EditionPanel';
 import { decisions } from '../api/expertRules';
 import { useEffect, useRef, useState } from 'react';
 import { currentCertificate } from '../api/authorRules';
@@ -202,7 +203,9 @@ export function SecretaryPage() {
               {opinion.missing && <p>Недостающие сведения: {opinion.missing}</p>}
             </details>)}
           </section>}
-          {!USE_MOCK && selected.status === 'awaiting_approvement' && <ConclusionDraft key={selected.id} form={selected} />}
+          {selected.edition && <EditionPanel edition={selected.edition} />}
+          {!USE_MOCK && !selected.edition && selected.status === 'awaiting_approvement' &&
+            <ConclusionDraft key={selected.id} form={selected} reload={() => load(selected.id)} />}
           {(['submitted','values_check'].includes(selected.status) || (!USE_MOCK && selected.status === 'accepted')) && <Inspection f={selected} run={run} />}
           {USE_MOCK && <>
             {selected.status === 'accepted' && <Assignment f={selected} run={run} />}

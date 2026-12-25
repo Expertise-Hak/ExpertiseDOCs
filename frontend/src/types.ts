@@ -118,6 +118,7 @@ export interface Form {
   opinions?: { version: number; recorded_at: string; opinion: {
     author: string; reason: string; decision: string; missing: string; wording: Record<string,string>;
   } }[];
+  edition?: import('./pages/EditionPanel').Edition | null;
   conclusion_drafts?: { version: number; content: string }[];
   coauthors: Coauthor[];
   files: FormFile[];

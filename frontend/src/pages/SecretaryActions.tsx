@@ -1,3 +1,4 @@
+import { apiRequest } from '../api/client';
 import { DateField } from './DateField';
 import { dateError, emailError } from '../api/validation';
 import { useFieldError } from './useFieldError';
@@ -16,11 +17,28 @@ export interface ActionProps {
   run: (cmd: Command, confirmation?: string) => void;
 }
 
-export function ConclusionDraft({ form }: { form: Form }) {
+export function ConclusionDraft({ form, reload }: { form: Form; reload: () => void }) {
   const id = form.id;
   const [text, setText] = useState(form.conclusion_drafts?.[0]?.content ?? '');
   const [busy, setBusy] = useState(false);
-  const [version, setVersion] = useState<number>();
+  const [version, setVersion] = useState<number | undefined>(form.conclusion_drafts?.[0]?.version);
+  const [number, setNumber] = useState('');
+  const [day, setDay] = useState('');
+  async function register() {
+    if (pending.current || !version || !number.trim() || !day ||
+      !confirm('Подтвердить комплект мнений и зарегистрировать ЭЗ №' + number.trim() + ', версия ' + version +
+        '? Текст будет зафиксирован и передан всем членам комиссии.')) return;
+    pending.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      await apiRequest('/secretary/forms/' + id + '/registration', {
+        method: 'POST', body: JSON.stringify({ version, number: number.trim(), registered_on: day }),
+      });
+      reload();
+    } catch (e) { setError((e as Error).message); }
+    finally { pending.current = false; setBusy(false); }
+  }
   const [error, setError] = useState('');
   const pending = useRef(false);
   async function save() {
@@ -43,7 +61,18 @@ export function ConclusionDraft({ form }: { form: Form }) {
     </label>
     <button className="save-draft-button" disabled={busy || !text.trim() || version !== undefined} onClick={save}>
       {busy ? 'Сохранение…' : 'Создать черновик'}</button>
-    {version !== undefined && <p role="status">Сохранён черновик версии {version}</p>}
+    {version !== undefined && <>
+      <p role="status">Сохранён черновик версии {version}</p>
+      <label className="form-row">Регистрационный номер ЭЗ
+        <input value={number} maxLength={100} disabled={busy} onChange={e => setNumber(e.target.value)} />
+      </label>
+      <label className="form-row">Дата регистрации
+        <input type="date" value={day} disabled={busy} onChange={e => setDay(e.target.value)} />
+      </label>
+      <button className="new-request-button" disabled={busy || !number.trim() || !day} onClick={register}>
+        Подтвердить комплект и зарегистрировать ЭЗ
+      </button>
+    </>}
     {error && <p role="alert" className="error">{error}</p>}
   </section>;
 }

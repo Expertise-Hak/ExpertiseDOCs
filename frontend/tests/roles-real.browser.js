@@ -20,6 +20,12 @@ export async function testRolesReal() {
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value);
     el.dispatchEvent(new Event('input',{bubbles:true}));
   }
+  let showEdition = false;
+  const edition = { form_id: 9, viewer: 1, number: 'ЭЗ-009', version: 2, registered_on: '2026-01-01',
+    document: { title: 'Пробный материал', content: 'Текст', result: 'Публикация запрещена', chair: 1,
+      quorum: 2, members: [1,2,3].map(user_id => ({ user_id, author: 'Эксперт ' + user_id,
+        version: 1, wording: { В: 'Запрет' }, reason: 'Обоснование' })) },
+    marks: [2,3].map(actor_id => ({actor_id,actor_name:'Эксперт '+actor_id,action:'agree',recorded_at:'2026-01-01'})) };
   let role, submitted = false, returned = false, writes = 0, denied = 0;
   const png = await new Promise(resolve => document.createElement('canvas').toBlob(resolve, 'image/png'));
   const documentName = 'Приложение с кириллицей.png';
@@ -66,6 +72,14 @@ export async function testRolesReal() {
       if (path.endsWith('/conclusion')) return Response.json({id:1,form_id:9,version:2,status:'draft'});
     }
     if (role === 'expert') {
+      if (path === '/expert/conclusions') return Response.json(showEdition ? [edition] : []);
+      if (path === '/expert/conclusions/9') {
+        const {action,version} = JSON.parse(init.body);
+        if (version !== 2 || action !== (edition.marks.length === 2 ? 'agree' : 'approve')) throw Error('mark order');
+        edition.marks.push({actor_id:1,actor_name:'Эксперт 1',action,recorded_at:'2026-01-01'});
+        if (action === 'approve') showEdition = false;
+        return Response.json(edition);
+      }
       if (path === '/expert/assignments') return Response.json(submitted ? [] : [{assignment_id:4}]);
       if (path.endsWith('/4')) return Response.json({assignment_id:4,
         review_draft:writes ? {option_ids:[88],reason:'Сохранённый текст',updated_at:'2026-01-01T10:00:00Z'} : null, form:{...form,status:'under_review'}});
@@ -136,6 +150,14 @@ export async function testRolesReal() {
     button('Отправить мнение').click();
     await until(()=>contains('Мнение отправлено') && contains('Нет действующих назначений'),'completed');
     if (writes !== 2) throw Error('duplicate writes');
+    showEdition = true;
+    button('Обновить').click();
+    await until(()=>button('Подтвердить ЭЗ') && contains('Публикация запрещена'),'edition loaded');
+    if (button('Утвердить ЭЗ как председатель')) throw Error('premature approval');
+    button('Подтвердить ЭЗ').click();
+    await until(()=>button('Утвердить ЭЗ как председатель'),'chair approval');
+    button('Утвердить ЭЗ как председатель').click();
+    await until(()=>!showEdition && contains('Нет действующих назначений'),'confirmed edition');
     one('.logout-button').click();
     await login('admin');
     await until(()=>contains('Тестовый эксперт') && button('Выдать полномочия'),'admin chair controls');
