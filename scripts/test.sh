@@ -36,6 +36,7 @@ cleanup() {
   if ! compose down --volumes --rmi local; then
     status=1
   fi
+  unlink "$run_dir/postgres.dump" 2>/dev/null || true
   unlink "$env_file"
   rmdir "$run_dir"
   exit "$status"
@@ -55,7 +56,26 @@ api_container=$(compose ps -q api)
 migrate_image=$(docker container inspect --format '{{.Image}}' "$migrate_container")
 api_image=$(docker container inspect --format '{{.Image}}' "$api_container")
 [[ "$migrate_image" == "$api_image" ]] || { printf '%s\n' 'Migration and API must use the same tested image' >&2; exit 1; }
+compose run --rm --no-deps migrate 2>&1 | tee -a "$reports/compose-start.log"
 compose exec -T api python -c 'from pathlib import Path; p=Path("/app/storage/.permission-check"); p.write_text("ok"); p.unlink()'
+
+db_query_for() {
+  local database=$1 query=$2
+  compose exec -T db sh -ec \
+    'exec psql -X -A -t -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$1" -c "$2"' \
+    sh "$database" "$query"
+}
+backup="$run_dir/postgres.dump"
+compose exec -T db sh -ec 'exec pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > "$backup"
+[[ -s "$backup" ]] || { printf '%s\n' 'PostgreSQL backup is empty' >&2; exit 1; }
+compose exec -T db pg_restore --list < "$backup" > /dev/null
+restore_db="expertise_restore_${project#expertise-test-}"
+compose exec -T db sh -ec 'exec createdb -U "$POSTGRES_USER" "$1"' sh "$restore_db"
+compose exec -T db sh -ec \
+  'exec pg_restore --exit-on-error --single-transaction --no-owner --no-privileges -U "$POSTGRES_USER" -d "$1"' \
+  sh "$restore_db" < "$backup"
+restored_sessions=$(db_query_for "$restore_db" "SELECT count(*) FROM public.schema_migrations WHERE filename = '04_auth_sessions.sql'")
+[[ "$restored_sessions" == 1 ]] || { printf '%s\n' 'Restored backup is missing migration 04' >&2; exit 1; }
 api_url="http://$(compose port api 8000)"
 web_url="http://$(compose port frontend 80)"
 curl -fsS -o /dev/null "$api_url/openapi.json"

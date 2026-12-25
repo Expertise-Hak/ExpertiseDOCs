@@ -106,8 +106,11 @@ db_query 'SELECT filename FROM public.schema_migrations ORDER BY filename COLLAT
 [[ -s "$work/applied" ]] || fail "Не удалось подтвердить историю миграций PostgreSQL"
 applied_count=$(wc -l < "$work/applied")
 awk -v count="$applied_count" 'NR <= count {print $2}' "$work/running" > "$work/running-applied"
-cmp -s "$work/applied" "$work/running-applied" ||
-  fail "Схема PostgreSQL не соответствует журналу миграций текущего контейнера"
+if ! cmp -s "$work/applied" "$work/running-applied"; then
+  printf 'Журнал БД и миграции текущего образа различаются:\n' >&2
+  diff -u "$work/running-applied" "$work/applied" >&2 || true
+  fail "Журнал PostgreSQL не соответствует миграциям текущего контейнера"
+fi
 head -n "$applied_count" "$work/running" > "$work/running-prefix"
 head -n "$applied_count" "$work/target" > "$work/target-prefix"
 cmp -s "$work/running-prefix" "$work/target-prefix" ||
@@ -147,7 +150,11 @@ https_probe /
 https_probe /openapi.json
 awk '{print $2}' "$work/target" > "$work/expected"
 db_query 'SELECT filename FROM public.schema_migrations ORDER BY filename COLLATE "C"' > "$work/actual"
-cmp -s "$work/expected" "$work/actual" || fail "Схема после запуска не соответствует целевому релизу"
+if ! cmp -s "$work/expected" "$work/actual"; then
+  printf 'Журнал БД после запуска отличается от миграций целевого образа:\n' >&2
+  diff -u "$work/expected" "$work/actual" >&2 || true
+  fail "Журнал PostgreSQL не соответствует целевому релизу"
+fi
 
 if [[ $release != "$current" ]]; then
   previous=$current

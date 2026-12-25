@@ -145,6 +145,55 @@ tar -tf "$backup_dir/uploads.tar" > /dev/null
 работу API, новый вход и выход на разрешённой тестовой учётной записи.
 В журнале миграция должна появиться ровно один раз.
 
+## Диагностика неудачного деплоя
+
+Если приложение уже Healthy, а deploy остановился на сравнении схемы, не
+повторяйте SQL вручную и не меняйте `schema_migrations`. Из административной
+root-сессии соберите только read-only состояние. Команды печатают SHA, имена
+миграций и наличие таблицы/индекса; `.env` и значения секретов не выводятся.
+
+```bash
+cd /etc/expertisedocs/staging
+set -euo pipefail
+umask 077
+read -r COMPOSE_PROJECT_NAME < compose-project
+read -r RELEASE_SHA backup_path < .deploy/attempt
+export COMPOSE_PROJECT_NAME RELEASE_SHA
+compose() {
+  docker compose -f docker-compose.yaml -f docker-compose.deploy.yaml --profile web "$@"
+}
+
+printf '%s\n' '--- deploy state ---'
+cat .deploy/attempt
+cat .deploy/releases 2>/dev/null || true
+printf '%s\n' '--- running API image ---'
+api_container=$(compose ps -q api)
+db_container=$(compose ps -q db)
+test -n "$api_container" && test -n "$db_container"
+docker inspect --format '{{.Config.Image}} {{.Image}}' "$api_container"
+target_image="ghcr.io/expertise-hak/expertisedocs-api:$RELEASE_SHA"
+docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$target_image"
+printf '%s\n' '--- target migration manifest ---'
+docker run --rm --pull=never --network none --entrypoint sh "$target_image" -ec \
+  'cd /app/migrations; for migration in *.sql; do sha256sum "$migration"; done'
+printf '%s\n' '--- database migration ledger and migration 04 objects ---'
+compose exec -T db sh -ec \
+  'exec psql -X -A -t -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT filename FROM public.schema_migrations ORDER BY filename COLLATE "C";
+SELECT to_regclass('public.auth_sessions'),
+       to_regclass('public.ix_auth_sessions_user_expiry');
+SQL
+printf '%s\n' '--- deploy service journal ---'
+journalctl -u "expertisedocs-staging-$RELEASE_SHA.service" --no-pager -n 200
+```
+
+Сверьте полный ledger с manifest: строки должны идти в том же порядке и
+содержать те же migration names. Для версии 04 отдельно ожидаются одна строка
+`04_auth_sessions.sql`, таблица `public.auth_sessions` и индекс
+`public.ix_auth_sessions_user_expiry`. Передавайте эти выводы для диагностики,
+предварительно удалив из journal любые локально добавленные секретные строки.
+Дамп базы и uploads не прикладывайте.
+
 ```bash
 compose exec -T db sh -ec   'exec psql -X -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
 SELECT filename FROM public.schema_migrations WHERE filename = '04_auth_sessions.sql';
