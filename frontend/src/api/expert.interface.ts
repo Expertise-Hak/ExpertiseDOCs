@@ -1,5 +1,5 @@
 import type { ChairReview } from './chairRules';
-import type { Form } from '../types';
+import type { Form, FormFile } from '../types';
 import type { Opinion } from './secretary.interface';
 
 export interface ReviewInput {
@@ -31,6 +31,7 @@ export interface Attachment {
   name: string;
   label: string;
   size?: number;
+  type?: FormFile['type'];
 }
 
 export interface ServerDraft {
@@ -46,6 +47,8 @@ export interface Assignment {
   id: number;
   form: Form;
   round?: number;
+  draftAssignment?: number;
+  documentVersions?: Record<number, number>;
   documents: Attachment[];
   draft?: ReviewDraft;
   signed?: Opinion;

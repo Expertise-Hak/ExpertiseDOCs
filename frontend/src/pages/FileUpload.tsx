@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { PendingAttachment } from '../api/files.real';
 import { fileSize } from '../api/download';
 import type { Form } from '../types';
@@ -11,16 +11,20 @@ interface Props {
   upload: (file: File) => Promise<Form>;
   onChange: (form: Form) => void;
   confirmReplace?: boolean;
+  resume?: () => Promise<(() => Promise<Form>) | null>;
+  processingLabel?: string;
 }
 
-export function FileUpload({ label, accept, busy, setBusy, upload, onChange, confirmReplace }: Props) {
+export function FileUpload({ label, accept, busy, setBusy, upload, onChange, confirmReplace, resume, processingLabel }: Props) {
   const running = useRef(false);
+  const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [pending, setPending] = useState<PendingAttachment>();
   async function send(name: string, operation: () => Promise<Form>) {
     if (busy || running.current) return;
     running.current = true;
+    setSending(true);
     setBusy(true);
     setError('');
     setNotice(name);
@@ -35,9 +39,21 @@ export function FileUpload({ label, accept, busy, setBusy, upload, onChange, con
       if (e instanceof PendingAttachment) setPending(e);
     } finally {
       running.current = false;
+      setSending(false);
       setBusy(false);
     }
   }
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  useEffect(() => {
+    if (!resume) return;
+    let active = true;
+    resume().then(operation => {
+      if (active && operation) void sendRef.current(processingLabel || 'Обработка файла…', operation);
+    }).catch(() => { /* An explicit upload still reports any request error. */ });
+    return () => { active = false; };
+  }, [resume, processingLabel]);
+
   return <div className="form-row">
     <label className="form-row">{label}
       <input type="file" accept={accept} disabled={busy || !!pending} onChange={event => {
@@ -45,9 +61,10 @@ export function FileUpload({ label, accept, busy, setBusy, upload, onChange, con
         event.target.value = '';
         if (!file || pending || running.current) return;
         if (confirmReplace && !confirm('При замене материала потребуется новая справка. Продолжить?')) return;
-        send('Загрузка… ' + file.name + fileSize(file.size), () => upload(file));
+        send((processingLabel || 'Загрузка…') + ' ' + file.name + fileSize(file.size), () => upload(file));
       }} />
     </label>
+    {sending && <progress aria-label={processingLabel || 'Загрузка файла'} />}
     {notice && <small role="status">{notice}</small>}
     {error && <small className="field-error" role="alert">{error}</small>}
     {pending && <div className="request-actions">

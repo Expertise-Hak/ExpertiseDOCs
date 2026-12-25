@@ -33,6 +33,14 @@ services:
         condition: service_healthy
     restart: "no"
 
+  gotenberg:
+    image: gotenberg/gotenberg:9-libreoffice
+    environment:
+      API_TIMEOUT: 45s
+    networks:
+      - conversion
+    restart: unless-stopped
+
   api:
     image: ${LOCAL_API_IMAGE:-expertisedocs-api:local}
     build: ./backend
@@ -46,6 +54,8 @@ services:
       COMMISSION_A_QUORUM: ${COMMISSION_A_QUORUM:-2}
       COMMISSION_B_MINIMUM: ${COMMISSION_B_MINIMUM:-3}
       COMMISSION_B_QUORUM: ${COMMISSION_B_QUORUM:-2}
+      GOTENBERG_URL: ${GOTENBERG_URL:-http://gotenberg:3000}
+      S3_ALLOWED_EXTENSIONS: ${S3_ALLOWED_EXTENSIONS:-.docx,.odt,.pdf,.rtf}
       S3_ENDPOINT: ${S3_ENDPOINT:-https://s3.twcstorage.ru}
       S3_REGION: ${S3_REGION:-ru-1}
       S3_BUCKET: ${S3_BUCKET:-}
@@ -55,9 +65,14 @@ services:
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
     volumes:
       - uploads:/app/storage
+    networks:
+      - default
+      - conversion
     depends_on:
       migrate:
         condition: service_completed_successfully
+      gotenberg:
+        condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/openapi.json', timeout=2).close()"]
       start_period: 15s
@@ -118,3 +133,7 @@ services:
 volumes:
   postgres_data:
   uploads:
+
+networks:
+  conversion:
+    internal: true

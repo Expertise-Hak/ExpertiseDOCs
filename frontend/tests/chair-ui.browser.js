@@ -208,6 +208,8 @@ export async function testChairUI(withAdmin = false) {
       await tick(2);
       await fill('select','В');
       await fill('textarea','Учебное обоснование ограничения');
+      [...document.querySelectorAll('label.sec-check')]
+        .find(label => label.textContent.includes('Я проверил разметку')).querySelector('input').click();
       await click('Подписать мнение');
       await expect('Ваше подписанное мнение');
       await logout();

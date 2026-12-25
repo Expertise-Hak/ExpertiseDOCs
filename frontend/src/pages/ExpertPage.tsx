@@ -18,6 +18,7 @@ interface ActionProps {
 }
 
 function OpinionEditor({ item, run }: ActionProps) {
+  const [documentConfirmed, confirmDocument] = useState(false);
   const [values, set] = useState<ReviewInput>(item.draft ?? { codes: [], decision: '', reason: '', missing: '' });
   const inactive = values.codes.filter(code => !clauses[code]);
   const errors = reviewErrors(values);
@@ -27,7 +28,7 @@ function OpinionEditor({ item, run }: ActionProps) {
   const decision = useFieldError(errors.decision);
   const missing = useFieldError(errors.missing);
   function sign() {
-    if (![codes.check(), reason.check(), decision.check(), missing.check()].every(Boolean)) return;
+    if (!documentConfirmed || ![codes.check(), reason.check(), decision.check(), missing.check()].every(Boolean)) return;
     run({ kind: 'sign', input: values, preview: opinionText(values) }, 'Подписать мнение по заявке №' + item.form.id + ' v' +
       item.form.version + ' в раунде ' + item.round + '? После подписания мнение нельзя редактировать.');
   }
@@ -69,7 +70,9 @@ function OpinionEditor({ item, run }: ActionProps) {
     <p className="opinion-text">{opinionText(values) || 'Отметьте пункты и укажите ваше решение.'}</p>
     <div className="request-actions">
       <button className="save-draft-button" onClick={() => run({kind:'draft',input:values})}>Сохранить черновик</button>
-      <button className="new-request-button" onClick={sign}>Подписать мнение</button>
+      <label className="sec-check"><input type="checkbox" checked={documentConfirmed}
+        onChange={event => confirmDocument(event.target.checked)} />Я проверил разметку документа</label>
+      <button className="new-request-button" disabled={!documentConfirmed} onClick={sign}>Подписать мнение</button>
     </div>
   </section>;
 }
@@ -109,6 +112,7 @@ export function ExpertPage() {
   const [editions, setEditions] = useState<InboxItem[]>([]);
   const [rows, setRows] = useState<Assignment[]>([]);
   const [selected, select] = useState<Assignment>();
+  const [documentVersions, setDocumentVersions] = useState<Record<number, number>>({});
   const [busy, setBusy] = useState(true);
   const [error, fail] = useState('');
   const [notice, notify] = useState('');
@@ -122,12 +126,16 @@ export function ExpertPage() {
     notify('');
     fail('');
     select(undefined);
+    setDocumentVersions({});
     setRows([]);
     setEditions([]);
     try {
       if (id !== undefined) {
         const card = await expertApi.get(id);
-        if (current === request.current) select(card);
+        if (current === request.current) {
+          select(card);
+          setDocumentVersions(card.documentVersions ?? {});
+        }
       } else {
         const items = await expertApi.list();
         if (current === request.current) setRows(items);
@@ -156,6 +164,7 @@ export function ExpertPage() {
     async function recheck() {
       try {
         const fresh = await expertApi.get(id);
+        if (active && !USE_MOCK) setDocumentVersions(fresh.documentVersions ?? {});
         if (active && fresh.form.revision !== form.revision) {
           fail('Данные изменились. Обновите карточку перед продолжением.');
         }
@@ -225,9 +234,12 @@ export function ExpertPage() {
           <div className="sec-tabs"><Status f={selected.form} />{selected.notice}</div>
           {selected.commission && <a className="back-button" href="#chair-title">К проверке председателя КВЭК</a>}
           <RecordInfo f={selected.form} />
-          <DocumentPreview item={selected} />
+          <DocumentPreview item={selected} documentVersions={documentVersions}
+            onSaved={(id, version) => setDocumentVersions(current => ({ ...current, [id]: version }))} />
           {!USE_MOCK && selected.form.status === 'under_review' &&
-            <ServerReview id={selected.id} draft={selected.serverDraft} lock={setBusy} onSubmitted={async () => {
+            <ServerReview id={selected.id} draft={selected.serverDraft} lock={setBusy}
+              materialIds={selected.documents.filter(doc => doc.type === 'material').map(doc => doc.id)}
+              documentVersions={documentVersions} onSubmitted={async () => {
               await load();
               notify('Мнение отправлено. Назначение завершено.');
             }} />}

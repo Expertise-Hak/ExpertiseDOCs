@@ -186,7 +186,15 @@ export interface FormDraft {
   changes: string;
 }
 
+export interface ReturnedReviewDocument {
+  id: string;
+  filename: string;
+  expert: string | null;
+}
+
 export interface FormReturn {
+  documents?: ReturnedReviewDocument[];
+  legacy_reviews_without_pdf?: number;
   reason: string;
   created_at: string;
 }

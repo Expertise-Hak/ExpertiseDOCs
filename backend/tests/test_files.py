@@ -65,13 +65,13 @@ def api():
 
 def test_file_lifecycle(api):
     client, objects, locks, user = api
-    created = client.post("/files/s3", files={"file": ("отчёт.txt", b"first", "text/plain; charset=ascii")})
+    created = client.post("/files/s3", files={"file": ("отчёт.rtf", b"first", "application/rtf")})
     assert created.status_code == 201
     file_id = created.json()["id"]
     key = f"{FILE_PREFIX}1/{file_id}"
     url = f"/files/s3/{file_id}"
     assert created.json() == {
-        "id": file_id, "filename": "отчёт.txt", "content_type": "text/plain; charset=ascii", "size_bytes": 5,
+        "id": file_id, "filename": "отчёт.rtf", "content_type": "application/rtf", "size_bytes": 5,
     }
     assert set(objects) == {key}
     link_response = client.get(url)
@@ -86,7 +86,7 @@ def test_file_lifecycle(api):
     query = parse_qs(link.query)
     assert query["X-Amz-Expires"] == ["900"]
     assert query["response-content-disposition"] == [
-        "inline; filename*=UTF-8''%D0%BE%D1%82%D1%87%D1%91%D1%82.txt",
+        "inline; filename*=UTF-8''%D0%BE%D1%82%D1%87%D1%91%D1%82.rtf",
     ]
 
     replacement = {"file": ("new.pdf", b"second", "application/pdf")}

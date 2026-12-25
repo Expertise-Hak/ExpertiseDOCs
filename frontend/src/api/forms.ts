@@ -25,6 +25,7 @@ export const {
 // Mock cards already include returns. Only the server keeps them at a separate endpoint.
 export async function getAuthorCard(id: number) {
   const item = await getForm(id);
-  if (!USE_MOCK && item.status === 'rejected' && !item.returns) item.returns = await getReturns(id);
+  if (!USE_MOCK && !item.returns && (item.status === 'rejected' || item.history?.some(event => event.action === 'returned')))
+    item.returns = await getReturns(id);
   return item;
 }

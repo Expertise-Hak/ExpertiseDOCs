@@ -51,7 +51,9 @@ def commission(db, fid):
     team = db.execute(text("""
         SELECT c.quorum, c.minimum, c.route, a.user_id AS chair, c.chair_authority_id AS grant_id
         FROM form_commissions c JOIN chair_authority_events a ON a.id=c.chair_authority_id
-        WHERE c.form_id=:fid
+        WHERE c.form_id=:fid AND c.submission_version=coalesce((
+            SELECT max(version) FROM form_submissions WHERE form_id=:fid
+        ), 0)
     """), {"fid": fid}).mappings().first()
     if not team:
         raise HTTPException(409, "Не подтверждён состав комиссии")

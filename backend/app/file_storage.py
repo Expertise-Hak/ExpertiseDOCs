@@ -13,26 +13,35 @@ from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
 FILE_PREFIX = "expertisedocs/files/"
+REVIEW_PREFIX = "expertisedocs/reviews/"
+MATERIAL_PREFIX = "expertisedocs/materials/"
 DOWNLOAD_URL_TTL_SECONDS = 15 * 60
 
 
-def object_key(owner_id: int, file_id: UUID) -> str:
-    return f"{FILE_PREFIX}{owner_id}/{file_id}"
+def object_key(owner_id: int, file_id: UUID, prefix: str = FILE_PREFIX) -> str:
+    return f"{prefix}{owner_id}/{file_id}"
 
 
 class FileStorage:
-    def __init__(self, client, bucket: str):
+    def __init__(self, client, bucket: str, prefix: str = FILE_PREFIX):
         self.client = client
         self.bucket = bucket
+        self.prefix = prefix
+
+    def reviews(self):
+        return FileStorage(self.client, self.bucket, REVIEW_PREFIX)
+
+    def materials(self):
+        return FileStorage(self.client, self.bucket, MATERIAL_PREFIX)
 
     def _call(self, operation: str, owner_id: int, file_id: UUID, **kwargs):
         try:
             return getattr(self.client, operation)(
-                Bucket=self.bucket, Key=object_key(owner_id, file_id), **kwargs
+                Bucket=self.bucket, Key=object_key(owner_id, file_id, self.prefix), **kwargs
             )
         except ClientError as exc:
             code = exc.response.get("Error", {}).get("Code")
-            if operation == "head_object" and code in {"NoSuchKey", "NotFound", "404"}:
+            if operation in {"head_object", "get_object"} and code in {"NoSuchKey", "NotFound", "404"}:
                 raise HTTPException(404, "Файл не найден") from exc
             logger.warning("S3 %s failed for %s (%s)", operation, file_id, code)
         except BotoCoreError as exc:
@@ -53,6 +62,9 @@ class FileStorage:
     def head(self, owner_id: int, file_id: UUID):
         return self._call("head_object", owner_id, file_id)
 
+    def get(self, owner_id: int, file_id: UUID):
+        return self._call("get_object", owner_id, file_id)
+
     def download_url(self, owner_id: int, file_id: UUID) -> str:
         obj = self.head(owner_id, file_id)
         filename = obj.get("Metadata", {}).get("filename", str(file_id))
@@ -61,7 +73,7 @@ class FileStorage:
                 "get_object",
                 Params={
                     "Bucket": self.bucket,
-                    "Key": object_key(owner_id, file_id),
+                    "Key": object_key(owner_id, file_id, self.prefix),
                     "ResponseContentDisposition": f"inline; filename*=UTF-8''{filename}",
                 },
                 ExpiresIn=DOWNLOAD_URL_TTL_SECONDS,

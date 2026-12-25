@@ -17,7 +17,8 @@ export function reviewOptions(signal: AbortSignal) {
 }
 
 export async function saveReview(id: number, option_ids: number[], reason: string, submit: boolean, expected_updated_at: string | null,
-  details: { decision: string; missing: string; wording: Record<string, string> }) {
+  details: { decision: string; missing: string; wording: Record<string, string>;
+    document_confirmed?: boolean; document_versions?: Record<number, number> }) {
   if (submit && !option_ids.length) throw Error('Выберите хотя бы один пункт');
   if (Array.from(reason).length > 4000) throw Error('Обоснование не должно превышать 4000 символов');
   const result = await apiRequest<{ id: number; assignment_id: number; status: string; updated_at: string }>(
@@ -39,10 +40,10 @@ export const expertReal: ExpertApi = {
     })));
   },
   async get(id) {
-    const data = await apiRequest<{ assignment_id: number; form: Form; review_draft?: ServerDraft | null }>('/expert/assignments/' + id, { cache: 'no-store' });
+    const data = await apiRequest<{ assignment_id: number; form: Form; review_draft?: ServerDraft | null; document_versions?: Record<number, number> }>('/expert/assignments/' + id, { cache: 'no-store' });
     if (data.assignment_id !== id) throw Error('Получено другое назначение. Обновите список.');
     const form = adaptForm(data.form);
-    return { id, form, serverDraft: data.review_draft, documents: formDocuments(form) };
+    return { id, form, serverDraft: data.review_draft, documentVersions: data.document_versions, documents: formDocuments(form) };
   },
   async preview(id, fileId) {
     const card = await expertReal.get(id);

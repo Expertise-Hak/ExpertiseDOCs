@@ -135,6 +135,20 @@ export function Inspection({ f, run }: ActionProps) {
   </>;
 }
 
+export function ReturnAfterReview({ f, run }: ActionProps) {
+  const [reason, setReason] = useState('');
+  return <section className="request-card">
+    <h2>Возврат с замечаниями экспертов</h2>
+    <p>Автор получит подтверждённый PDF от каждого эксперта.</p>
+    <label className="form-row">Причина возврата
+      <textarea required minLength={3} maxLength={4000} value={reason} onChange={event => setReason(event.target.value)} />
+    </label>
+    <button className="withdraw-button" disabled={reason.trim().length < 3}
+      onClick={() => run({ kind: 'return', reason: reason.trim(), note: '' },
+        'Вернуть заявку №' + f.id + ' и передать автору PDF с замечаниями экспертов?')}>Вернуть на доработку</button>
+  </section>;
+}
+
 function CommissionSelection({ f, run }: ActionProps) {
   const { minimum, quorum, candidates } = f.selection!;
   const chairs = candidates.filter(c => c.chair);

@@ -10,6 +10,7 @@
     "test": "playwright test"
   },
   "dependencies": {
+    "@embedpdf/viewer-react": "3.10.0",
     "docx": "^9.18.0",
     "fflate": "^0.8.4",
     "jspdf": "^4.2.1",

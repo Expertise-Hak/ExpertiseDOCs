@@ -88,8 +88,8 @@ docker_root=$(docker info --format '{{.DockerRootDir}}')
 reserve_kib=1048576
 check_disk
 
-printf 'Загрузка обоих образов %s\n' "$release"
-compose pull --policy always api frontend migrate
+printf 'Загрузка образов версии %s и сервиса конвертации\n' "$release"
+compose pull --policy always api frontend migrate gotenberg
 api_image="ghcr.io/expertise-hak/expertisedocs-api:$release"
 frontend_image="ghcr.io/expertise-hak/expertisedocs-frontend:$release"
 for image in "$api_image" "$frontend_image"; do
@@ -151,7 +151,7 @@ if ! cmp -s "$work/expected" "$work/applied-after-migrate"; then
   diff -u "$work/expected" "$work/applied-after-migrate" >&2 || true
   fail "Миграционный сервис не применил весь ожидаемый набор миграций; API/frontend не обновлялись"
 fi
-compose up -d --no-deps --no-build --pull never --wait --wait-timeout 120 api frontend
+compose up -d --no-deps --no-build --pull never --wait --wait-timeout 120 gotenberg api frontend
 compose exec -T nginx nginx -s reload
 https_probe /
 https_probe /openapi.json

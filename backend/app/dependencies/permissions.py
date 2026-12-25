@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 from app.tables import Form, FormAssignment, Expert, AssignmentStatus, FormStatus, FormEvent
 
 def get_owned_form(db: Session, form_id: int, author_id: int) -> Form:
-    form = db.query(Form).filter(Form.id == form_id, Form.author_id == author_id).first()
+    form = db.query(Form).filter(Form.id == form_id, Form.author_id == author_id, Form.deleted_at.is_(None)).first()
     if form is None:
         raise HTTPException(404, 'Заявка не найдена')
     return form

@@ -42,7 +42,7 @@ export function validFileId(id: number) {
   return Number.isSafeInteger(id) && id > 0;
 }
 
-export async function uploadDocument(file: File, type: DocumentKind) {
+export async function uploadDocument(file: File, type: Exclude<DocumentKind, 'material'>) {
   const stored = await fileRequest<FormFile>('/files?type=' + type, { method: 'POST', body: multipart(file) }, 201);
   if (!validFileId(stored.id) || !stored.name || stored.type !== type || stored.size !== file.size)
     throw Error('Сервер не подтвердил данные загруженного файла. Вложение не изменено.');
@@ -61,6 +61,12 @@ export async function downloadDocument(id: number, preview = false) {
   if (!validFileId(id)) throw Error('Некорректный номер файла');
   return fileRequest<Blob>('/files/' + id + (preview ? '?preview=true' : ''), {
     headers: { Accept: 'application/octet-stream' },
+  });
+}
+
+export function previewPreparedMaterial(_formId: number, fileId: number) {
+  return apiRequest<Blob>(`/files/${fileId}/prepared`, {
+    headers: { Accept: 'application/octet-stream' }, cache: 'no-store',
   });
 }
 
