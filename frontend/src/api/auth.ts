@@ -2,7 +2,7 @@ import { demoAccounts } from './directory';
 export { demoAccounts, demoAuthors } from './directory';
 import { apiRequest, ApiError, expireSession, getToken, setToken, USE_MOCK } from './client';
 import { store } from './mockStore';
-import type { LoginResponse, User } from '../types';
+import type { LoginResponse, RegisterRequest, RegisterResponse, User } from '../types';
 
 export function listDemoAccounts() {
   if (!USE_MOCK) throw new ApiError(403, 'FORBIDDEN', 'Демонстрационный вход отключён');
@@ -36,6 +36,23 @@ export async function demoSignIn(email: string): Promise<LoginResponse> {
   const token = 'demo:' + id + ':' + (Date.now() + 8 * 3600000);
   setToken(token);
   return { access_token: token, refresh_token: '', token_type: 'bearer' };
+}
+
+export async function register(input: RegisterRequest): Promise<RegisterResponse> {
+  if (USE_MOCK) throw new ApiError(403, 'FORBIDDEN', 'В деморежиме регистрация недоступна');
+  const data = await apiRequest<RegisterResponse>('/register', {
+    method: 'POST',
+    body: JSON.stringify({
+      full_name: input.full_name.trim(),
+      email: input.email.trim(),
+      password: input.password,
+    }),
+  }, 201);
+  if (!data || !Number.isInteger(data.id) || typeof data.full_name !== 'string' ||
+      typeof data.email !== 'string' || !data.email || (data.role !== null && typeof data.role !== 'string')) {
+    throw new ApiError(201, 'INVALID_RESPONSE', 'Сервер не вернул данные созданного пользователя');
+  }
+  return data;
 }
 
 export async function login(email: string, password: string): Promise<LoginResponse> {
