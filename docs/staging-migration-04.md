@@ -40,8 +40,24 @@ Compose-файлы в закрытой root-only копии. Установку 
 src=/root/ExpertiseDOCs
 trusted=/etc/expertisedocs/staging
 sha=b2a33cb0c26663575c75eae84dc59d6ddc2f3997
+required_fix=215a86e9eb38d80d074ce2a25c28948cc9d1e204
 set -euo pipefail
 umask 077
+
+# Выполняйте после merge fix в dev. Не трогайте checkout с локальными изменениями.
+test -z "$(git -C "$src" status --porcelain)" || {
+  echo 'Source checkout не чистый; сначала разберите локальные изменения.' >&2
+  exit 1
+}
+git -C "$src" fetch origin
+git -C "$src" merge-base --is-ancestor "$required_fix" origin/dev || {
+  echo 'Ветка origin/dev ещё не содержит требуемый fix-коммит.' >&2
+  exit 1
+}
+git -C "$src" switch --detach origin/dev
+git -C "$src" merge-base --is-ancestor "$required_fix" HEAD
+test -f "$src/ops/staging/staging-deploy"
+grep -F 'compose run --rm --no-deps migrate' "$src/scripts/deploy.sh"
 
 if systemctl list-units --state=active --type=service --no-legend \
     'expertisedocs-staging-*.service' | grep -q .; then
@@ -49,8 +65,6 @@ if systemctl list-units --state=active --type=service --no-legend \
   exit 1
 fi
 
-# Убедитесь, что src указывает на проверенный fix-коммит с новыми файлами.
-git -C "$src" rev-parse HEAD
 backup_dir=$(mktemp -d /root/expertisedocs-staging-trusted.XXXXXXXX)
 cp -a "$trusted/scripts/deploy.sh" "$trusted/docker-compose.yaml" \
   "$trusted/docker-compose.deploy.yaml" "$backup_dir/"
