@@ -328,6 +328,8 @@ class FinalConclusion(Base):
 
 
 class AuthorDetails(Base):
+    original_id = Column(BigInteger, ForeignKey("forms.id", ondelete="RESTRICT"))
+    changes = Column(Text, nullable=False, default="")
     __tablename__ = "form_author_details"
     form_id = Column(BigInteger, ForeignKey("forms.id", ondelete="CASCADE"), primary_key=True)
     contact = Column(String(254))

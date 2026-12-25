@@ -1,3 +1,5 @@
+import { apiRequest } from '../api/client';
+import { EditionPanel, type InboxItem } from './EditionPanel';
 import { ChairPanel } from './ChairPanel';
 import { ServerReview } from './ServerReview';
 import { useEffect, useRef, useState } from 'react';
@@ -104,6 +106,7 @@ function FinalDecision({ item, run }: ActionProps) {
 }
 
 export function ExpertPage() {
+  const [editions, setEditions] = useState<InboxItem[]>([]);
   const [rows, setRows] = useState<Assignment[]>([]);
   const [selected, select] = useState<Assignment>();
   const [busy, setBusy] = useState(true);
@@ -120,6 +123,7 @@ export function ExpertPage() {
     fail('');
     select(undefined);
     setRows([]);
+    setEditions([]);
     try {
       if (id !== undefined) {
         const card = await expertApi.get(id);
@@ -127,6 +131,10 @@ export function ExpertPage() {
       } else {
         const items = await expertApi.list();
         if (current === request.current) setRows(items);
+        if (!USE_MOCK) {
+          const inbox = await apiRequest<InboxItem[]>('/expert/conclusions', { cache: 'no-store' });
+          if (current === request.current) setEditions(inbox);
+        }
       }
     } catch (e) {
       if (current === request.current) fail(e instanceof Error ? e.message : 'Ошибка загрузки назначений');
@@ -205,11 +213,13 @@ export function ExpertPage() {
         </div>
       </div>
       <p className="hint-text">{USE_MOCK ? 'Демо · подписи фиксируются вручную и не имеют юридической силы.' :
-        'Отправка мнения завершает назначение. Подпись итогового ЭЗ и утверждение председателем пока недоступны.'}</p>
+        'Сначала подтвердите личное мнение. После регистрации здесь появится общее заключение комиссии.'}</p>
       {busy && <p role="status">Обработка…</p>}
       {notice && <p className="sec-notice" role="status">{notice}</p>}
       {error && <div className="error" role="alert">{error}
         <button className="back-button" onClick={() => load(retry)}>Обновить данные</button></div>}
+      {editions.map(item => <EditionPanel key={item.form_id + '-' + item.version}
+        edition={item} item={item} refresh={() => load()} />)}
       <fieldset disabled={busy}>
         {selected ? <div key={selected.id}>
           <div className="sec-tabs"><Status f={selected.form} />{selected.notice}</div>
@@ -231,7 +241,7 @@ export function ExpertPage() {
           {USE_MOCK && selected.final && <FinalDecision item={selected} run={run} />}
           {selected.commission && <ChairPanel item={selected} approve={approve} />}
         </div> : <div className="requests-list">
-          {!busy && !error && !rows.length && <p className="empty-state">Нет действующих назначений</p>}
+          {!busy && !error && !rows.length && !editions.length && <p className="empty-state">Нет действующих назначений</p>}
           {rows.map(item => <button key={item.id} className="request-row" onClick={() => load(item.id)}>
             <span className="request-row-main">
               <span className="request-id">№{item.form.id} · {item.form.author_name}</span>

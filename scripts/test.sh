@@ -103,6 +103,17 @@ restored_history=$(db_query_for "$restore_db" "SELECT count(*) FROM public.schem
 restored_opinions=$(db_query_for "$restore_db" "SELECT count(*) FROM public.schema_migrations
   WHERE filename = '09_opinion_records.sql' AND to_regclass('public.one_confirmed_opinion') IS NOT NULL")
 [[ "$restored_opinions" == 1 ]] || { printf '%s\n' 'Restored backup is missing opinion history' >&2; exit 1; }
+restored_editions=$(db_query_for "$restore_db" "SELECT count(*) FROM public.schema_migrations
+  WHERE filename = '10_registered_conclusions.sql' AND to_regclass('public.conclusion_one_approval') IS NOT NULL")
+[[ "$restored_editions" == 1 ]] || { printf '%s\n' 'Restored backup is missing registered conclusions' >&2; exit 1; }
+restored_repeats=$(db_query_for "$restore_db" "SELECT count(*) FROM public.schema_migrations
+  WHERE filename = '11_repeat_applications.sql'
+    AND EXISTS (SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'form_author_details' AND column_name = 'original_id')
+    AND EXISTS (SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'form_author_details' AND column_name = 'changes')
+    AND to_regclass('public.repeat_forms_by_original') IS NOT NULL")
+[[ "$restored_repeats" == 1 ]] || { printf '%s\n' 'Restored backup is missing repeat application links' >&2; exit 1; }
 api_url="http://$(compose port api 8000)"
 web_url="http://$(compose port frontend 80)"
 curl -fsS -o /dev/null "$api_url/openapi.json"

@@ -65,6 +65,8 @@ class CoauthorOut(BaseModel):
 
 
 class FormDraftCreate(BaseModel):
+    original_id: int | None = Field(default=None, gt=0, strict=True)
+    changes: str = Field(default="", max_length=4000)
     student: StrictBool = False
     contact: EmailStr | None = Field(default=None, max_length=254)
     supervisor: str = Field(default="", max_length=255)
@@ -117,6 +119,9 @@ class FormEventOut(BaseModel):
 
 
 class FormResponse(BaseModel):
+    original_id: int | None = None
+    changes: str = ""
+    conclusion: dict | None = None
     revision: int | None = None
     version: int = 0
     versions: list[dict] = Field(default_factory=list)
@@ -185,7 +190,14 @@ class ReviewSave(BaseModel):
 
 
 class ConclusionCreate(BaseModel):
-    content: str = Field(min_length=1)
+    content: str = Field(min_length=1, max_length=20000)
+
+    @field_validator("content")
+    @classmethod
+    def printable(cls, value):
+        if not value.strip() or any(ord(c) < 32 and c not in "\n\r\t" for c in value):
+            raise ValueError("Проверьте текст заключения")
+        return value
 
 
 class AuthorCertificateCreate(BaseModel):
@@ -249,6 +261,7 @@ class FieldOption(BaseModel):
 
 
 class SecretaryCard(FormResponse):
+    edition: dict | None = None
     opinions: list[dict] = Field(default_factory=list)
     conclusion_drafts: list[dict] = Field(default_factory=list)
     selection: dict | None = None

@@ -6,7 +6,7 @@ import { listMyForms, getForm, getAuthorCard, withdrawForm, createForm, download
 import { downloadBlob, fileLabels } from '../api/download';
 import { DocumentActions } from './DocumentPreview';
 import { FileUpload } from './FileUpload';
-import { USE_MOCK } from '../api/client';
+import { apiRequest, USE_MOCK } from '../api/client';
 import { attachTheses } from '../api/forms.real';
 import type { Form, FormStatus } from '../types';
 
@@ -24,6 +24,10 @@ const historyLabels: Record<string, string> = {
   draft_created: 'Создан черновик',
   draft_saved: 'Сохранены изменения',
   withdrawn: 'Заявка отозвана автором',
+  conclusion_registered: 'Заключение зарегистрировано',
+  conclusion_agree: 'Член комиссии подтвердил заключение',
+  conclusion_disagree: 'Подтверждение приостановлено из-за несогласия',
+  conclusion_approve: 'Председатель утвердил заключение',
   submitted: 'Заявка отправлена на проверку',
   resubmitted: 'Заявка повторно отправлена на проверку',
   returned: 'Заявка возвращена на доработку',
@@ -124,6 +128,13 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
       const fresh = await getForm(selected.id);
       if (!approved(fresh) || !fresh.conclusion || fresh.conclusion.version !== selected.conclusion.version)
         throw Error('Утверждённая версия недоступна. Обновите карточку.');
+      if (!USE_MOCK) {
+        const blob = await apiRequest<Blob>(`/forms/${fresh.id}/conclusion/${fresh.conclusion.version}/${format}`, {
+          cache: 'no-store', headers: { Accept: 'application/octet-stream' },
+        });
+        downloadBlob(blob, `conclusion-${fresh.id}-v${fresh.conclusion.version}.${format}`);
+        return;
+      }
       const copy = fresh.conclusion.approvedCopy;
       if (copy) {
         const blob = await downloadFile(fresh.id, copy[format]);
@@ -258,7 +269,7 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
         {!USE_MOCK && selected.status === 'approved' && selected.available_actions?.includes('upload_theses') &&
           <FileUpload label="Приложить тезисы после согласования (DOC, DOCX или PDF)" accept=".doc,.docx,.pdf"
             busy={pending} setBusy={setPending} upload={file => attachTheses(selected.id, file)} onChange={setSelected} />}
-        {!USE_MOCK && afterAcceptance && !canDownloadConclusion && <p className="hint-text">Сервер пока не предоставляет итоговое заключение.</p>}
+        {!USE_MOCK && afterAcceptance && !canDownloadConclusion && <p className="hint-text">Заключение будет доступно после утверждения председателем.</p>}
         {USE_MOCK && afterAcceptance && !canDownloadConclusion && (
           <p className="hint-text">
             Отзыв возможен только до приёма. Заключение будет доступно после утверждения.
@@ -296,7 +307,7 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
           <h2>Повторная экспертиза</h2>
           <p>Если содержание существенно изменилось, уточните необходимость новой экспертизы у ответственного. Исходное ЭЗ останется связано с прежней версией.</p>
           <label className="form-row">Существенные изменения
-            <textarea value={changes} disabled={pending} onChange={e => setChanges(e.target.value)} />
+            <textarea maxLength={4000} value={changes} disabled={pending} onChange={e => setChanges(e.target.value)} />
           </label>
           <button className="new-request-button" disabled={pending || !changes.trim()}
             onClick={() => startRepeat(selected)}>Создать связанную заявку</button>

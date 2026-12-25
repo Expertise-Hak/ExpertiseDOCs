@@ -38,6 +38,7 @@ from app.certificate_service import (
     build_certificate_pdf,
 )
 
+from app import conclusions
 from app.opinions import lifespan, confirmation_error
 
 app = FastAPI(lifespan=lifespan, title="Auth Service", description="REST API сервис авторизации с JWT (Access/Refresh)", version="1.0.0")
@@ -274,9 +275,9 @@ STATUS_LABELS = {
     FormStatus.SUBMITTED: "На проверке",
     FormStatus.VALUES_CHECK: "Проверка данных",
     FormStatus.ACCEPTED: "Принята",
-    FormStatus.UNDER_REVIEW: "Ожидает внешней экспертизы",
+    FormStatus.UNDER_REVIEW: "На экспертизе",
     FormStatus.AWAITING_APPROVEMENT: "Ожидает согласования",
-    FormStatus.APPROVED: "Согласована",
+    FormStatus.APPROVED: "Завершена",
     FormStatus.REJECTED: "Возвращена автору",
     FormStatus.ARCHIVED: "В архиве",
 }
@@ -318,11 +319,11 @@ def form_status_message(db: Session, form: Form) -> str:
     if form.status == FormStatus.ACCEPTED:
         return "Заявка принята в работу."
     if form.status == FormStatus.UNDER_REVIEW:
-        return "Заявка передана на внешнюю экспертизу; ожидаются заключения экспертов."
+        return "Заявку рассматривает комиссия. Ожидаются мнения экспертов."
     if form.status == FormStatus.AWAITING_APPROVEMENT:
         return "Заявка ожидает согласования."
     if form.status == FormStatus.APPROVED:
-        return "Заявка согласована."
+        return "Экспертиза завершена. Проверьте решение и ограничения в заключении."
     if form.status == FormStatus.REJECTED:
         latest_return = db.query(FormReturn).filter(
             FormReturn.form_id == form.id
@@ -337,6 +338,7 @@ def form_status_message(db: Session, form: Form) -> str:
 
 def serialize_form(db: Session, form: Form, include_history: bool = True, *, author_details=False) -> dict:
     details = db.get(AuthorDetails, form.id) if author_details else None
+    original_id = details.original_id if details else None
     students = set(details.student_coauthors) if details else set()
     coauthor_ids = form.coauthors_id or []
     file_ids = form.files_id or []
@@ -385,14 +387,23 @@ def serialize_form(db: Session, form: Form, include_history: bool = True, *, aut
         ]
     withdrawn = form.status == FormStatus.ARCHIVED and db.query(FormEvent.id).filter_by(
         form_id=form.id, action="withdrawn").first() is not None
+    label = "Отозвана" if withdrawn else STATUS_LABELS.get(form.status, form.status.value)
+    if form.status == FormStatus.AWAITING_APPROVEMENT:
+        action = db.query(FormEvent.action).filter(FormEvent.form_id == form.id,
+            FormEvent.action.in_(("conclusion_registered", "conclusion_disagree"))
+        ).order_by(FormEvent.id.desc()).limit(1).scalar()
+        label = {"conclusion_registered": "На подписании", "conclusion_disagree": "Есть несогласие"}.get(
+            action, "Мнения собраны")
     return {
+        "original_id": original_id,
+        "changes": details.changes if details else "",
         "revision": max((event["id"] for event in history), default=None),
         "version": sum(event["action"] in ("submitted", "resubmitted") for event in history),
         "id": form.id,
         "author_id": form.author_id,
         "author_name": form.author.full_name if form.author else "",
         "status": "withdrawn" if withdrawn else form.status.value,
-        "status_label": "Отозвана" if withdrawn else STATUS_LABELS.get(form.status, form.status.value),
+        "status_label": label,
         "status_message": "Вы отозвали заявку до приёма." if withdrawn else form_status_message(db, form),
         "type": form.type,
         "title": form.title,
@@ -430,11 +441,29 @@ def apply_form_data(db: Session, form: Form, data: FormDraftCreate, partial: boo
                                 supervisor="", russian_title="", invalidated_through=0)
         db.add(details)
 
+    if partial and "original_id" in data.model_fields_set and data.original_id != details.original_id:
+        raise HTTPException(409, "Нельзя менять исходную заявку")
+    if not partial and data.original_id:
+        source = db.query(Form).filter_by(id=data.original_id, author_id=form.author_id).with_for_update(
+            read=True, of=Form).first()
+        if not source:
+            raise HTTPException(404, "Исходная заявка не найдена")
+        if not conclusions.approved_copy(db, source):
+            raise HTTPException(409, "Нужно утверждённое заключение по исходной заявке")
+        details.original_id = source.id
+    if details.original_id:
+        if not partial or "changes" in data.model_fields_set:
+            if not data.changes.strip():
+                raise HTTPException(422, "Опишите существенные изменения")
+            details.changes = data.changes.strip()
+    elif data.changes.strip():
+        raise HTTPException(422, "Для описания изменений укажите исходную заявку")
+
     def certificate_fields():
         return (form.title, form.type, form.author_organization, form.language, form.print_sheets,
                 form.publication_place, form.publication_date, form.first_disclosure_date,
                 tuple(form.coauthors_id or []), details.student, tuple(details.student_coauthors),
-                details.supervisor, details.russian_title)
+                details.supervisor, details.russian_title, details.changes)
 
     previous = certificate_fields()
     for key in ("student", "contact", "supervisor", "russian_title"):
@@ -500,6 +529,10 @@ def apply_form_data(db: Session, form: Form, data: FormDraftCreate, partial: boo
             raise HTTPException(422, "Файлы не найдены или принадлежат другому пользователю",)
         if form.status != FormStatus.APPROVED and any(item.type == FileType.THESES for item in found):
             raise HTTPException(422, "Тезисы можно приложить только после согласования заявки")
+        if details.original_id and file_ids:
+            source = db.get(Form, details.original_id)
+            if set(source.files_id or []).intersection(file_ids):
+                raise HTTPException(422, "Для повторной экспертизы загрузите новый комплект")
         form.files_id = file_ids
 
 
@@ -674,7 +707,10 @@ def my_forms(
         pattern = f"%{search.strip()}%"
         query = query.filter(or_(Form.title.ilike(pattern), Form.publication_place.ilike(pattern), Form.editor.ilike(pattern), Form.direction.ilike(pattern),))
     forms = query.order_by(Form.created_at.desc(), Form.id.desc()).offset(skip).limit(limit).all()
-    return [serialize_form(db, item, include_history=False) for item in forms]
+    originals = dict(db.query(AuthorDetails.form_id, AuthorDetails.original_id).filter(
+        AuthorDetails.form_id.in_([item.id for item in forms]), AuthorDetails.original_id.isnot(None)).all())
+    return [dict(serialize_form(db, item, include_history=False), original_id=originals.get(item.id))
+            for item in forms]
 
 
 @app.get('/forms/{form_id}', response_model=FormResponse, tags=['Author'], summary='Получить свою заявку')
@@ -683,6 +719,7 @@ def get_my_form(form_id: int, db: Session = Depends(get_db), user: User = Depend
     if form is None:
         raise HTTPException(404, "Заявка не найдена")
     card = serialize_form(db, form, author_details=True)
+    card["conclusion"] = conclusions.approved_copy(db, form)
     card["versions"] = [dict(row) for row in db.execute(text("""
         SELECT version, submitted_at, certificate_version, data, files
         FROM form_submissions WHERE form_id = :fid ORDER BY version
@@ -822,7 +859,7 @@ def submit_form(form_id: int, data: FormSubmit, db: Session = Depends(get_db), u
     snapshot = {key: card[key] for key in (
         "type", "title", "language", "field_name", "publication_place", "publication_date",
         "first_disclosure_date", "editor", "print_sheets", "coauthors", "author_organization",
-        "student", "contact", "supervisor", "russian_title"
+        "student", "contact", "supervisor", "russian_title", "original_id", "changes"
     )}
     snapshot["field"] = snapshot.pop("field_name")
     db.execute(text("""
@@ -1229,6 +1266,7 @@ def secretary_form_detail(form_id: int, db: Session = Depends(get_db), user: Use
     drafts = db.query(FinalConclusion).filter_by(form_id=form.id, status=ConclusionStatus.DRAFT.value
         ).order_by(FinalConclusion.version.desc()).all()
     return dict(serialize_form(db, form, author_details=True), version=len(submissions),
+                edition=conclusions.current_edition(db, form.id),
                 opinions=[dict(row) for row in opinions],
                 conclusion_drafts=[dict(version=d.version, content=d.content) for d in drafts],
                 selection=commission_selection(db, form),
@@ -1530,6 +1568,8 @@ def create_conclusion(form_id: int, data: ConclusionCreate, db: Session = Depend
     form = db.query(Form).filter(Form.id == form_id).with_for_update(of=Form).first()
     if form is None:
         raise HTTPException(404, "Заявка не найдена")
+    if conclusions.current_edition(db, form_id):
+        raise HTTPException(409, "Нельзя менять зарегистрированное заключение")
     if form.status != FormStatus.AWAITING_APPROVEMENT:
         raise HTTPException(409, "Черновик ЭЗ доступен после завершения экспертизы")
     assignments = db.query(FormAssignment).options(joinedload(FormAssignment.review)).filter(
@@ -1558,5 +1598,6 @@ def form_returns(form_id: int, db: Session = Depends(get_db), user: User = Depen
     return [{"id": item.id, "reason": item.reason, "reason_id": item.reason_id, "created_at": item.created_at, "secretary_id": item.secretary_id} for item in rows]
 
 
+app.include_router(conclusions.router)
 app.include_router(upload_router)
 app.include_router(s3_files_router)
