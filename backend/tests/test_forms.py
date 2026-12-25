@@ -36,13 +36,20 @@ def test_draft_ownership_and_role_boundaries(client, account):
     _, _, _, author = account()
     _, _, _, other = account()
     _, _, _, expert = account("expert")
+    _, _, _, admin = account("admin")
     draft = checked(client.post("/forms", json={"title": "Свой черновик"}, headers=author), 201)
     path = f"/forms/{draft['id']}"
     assert client.get(path, headers=other).status_code == 404
     assert client.patch(path, json={"title": "Чужая правка"}, headers=other).status_code == 404
     assert client.get(path, headers=expert).status_code == 403
+    assert client.get(path, headers=admin).status_code == 403
+    assert client.patch(path, json={"title": "Правка администратора"}, headers=admin).status_code == 403
+    assert client.get(f"/secretary/forms/{draft['id']}", headers=admin).status_code == 403
+    assert client.get("/expert/assignments", headers=admin).status_code == 403
     assert client.get("/expert/assignments", headers=author).status_code == 403
     assert client.get("/secretary/forms", headers=author).status_code == 403
+    users = checked(client.get("/admin/users", headers=admin))
+    assert all("title" not in item and "files" not in item and "content" not in item for item in users)
     assert checked(client.get(path, headers=author))["title"] == "Свой черновик"
     assert checked(client.get("/forms", headers=other)) == []
     response = client.post(path + "/submit", json={}, headers=author)
