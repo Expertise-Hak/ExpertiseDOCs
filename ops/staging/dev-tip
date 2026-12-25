@@ -1,0 +1,15 @@
+#!/bin/bash
+set -euo pipefail
+export LC_ALL=C
+[[ $# == 1 && $1 =~ ^[0-9a-f]{40}$ ]] || exit 2
+
+ref=refs/heads/dev
+# Keep Git and libcurl away from root's credentials, including ~/.netrc.
+tip=$(/usr/bin/timeout 25s /usr/bin/env -i HOME=/var/empty PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C \
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https \
+  /usr/bin/git -C / -c credential.helper= -c http.sslVerify=true -c http.followRedirects=false \
+  ls-remote --exit-code --refs https://github.com/Expertise-Hak/ExpertiseDOCs.git "$ref") || exit 1
+if [[ "$tip" != "$1"$'\t'"$ref" ]]; then
+  printf '%s\n' 'Релиз не совпадает с текущим HEAD ветки dev. Развёртывание отклонено.' >&2
+  exit 1
+fi

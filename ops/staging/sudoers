@@ -1,0 +1,2 @@
+Defaults:expertise-deploy env_reset
+expertise-deploy ALL=(root) NOPASSWD: NOSETENV: /usr/local/sbin/expertisedocs-staging-deploy ""
