@@ -88,6 +88,10 @@ class FormDraftUpdate(FormDraftCreate):
     revision: int | None = Field(default=None, gt=0, strict=True)
 
 
+class FormWithdrawal(BaseModel):
+    revision: int = Field(gt=0, strict=True)
+
+
 class FormSubmit(BaseModel):
     revision: int | None = Field(default=None, gt=0, strict=True)
     confirm_completeness: bool = True

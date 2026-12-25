@@ -23,6 +23,7 @@ interface Props {
 const historyLabels: Record<string, string> = {
   draft_created: 'Создан черновик',
   draft_saved: 'Сохранены изменения',
+  withdrawn: 'Заявка отозвана автором',
   submitted: 'Заявка отправлена на проверку',
   resubmitted: 'Заявка повторно отправлена на проверку',
   returned: 'Заявка возвращена на доработку',
@@ -37,6 +38,12 @@ const historyLabels: Record<string, string> = {
   certificate_checked: 'Проверена авторская справка',
   theses_attached: 'Приложены тезисы',
 };
+
+function calendar(value?: string | null) {
+  return value ? new Date(value + 'T00:00:00').toLocaleDateString('ru', {
+    day: 'numeric', month: 'long', year: 'numeric',
+  }) : 'Не указана';
+}
 
 function editLabel(form: Form) {
   return form.status === 'rejected' ? 'Исправить заявку' : 'Продолжить черновик';
@@ -95,12 +102,12 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
   }
 
   async function handleWithdraw() {
-    if (!selected) return;
+    if (!selected || withdrawing || !confirm('Отозвать заявку №' + selected.id + '? Проверка прекратится. Отменить отзыв нельзя.')) return;
     setWithdrawing(true);
     setError(null);
     try {
-      const updated = await withdrawForm(selected.id);
-      setSelected(updated);
+      const updated = await withdrawForm(selected.id, selected.revision);
+      setSelected({ ...selected, ...updated });
       setForms((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Операция не выполнена');
@@ -158,7 +165,7 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
   if (selected) {
     const returns = selected.returns ?? [];
     const canEdit = editable(selected);
-    const canWithdraw = USE_MOCK && selected.status === 'submitted';
+    const canWithdraw = selected.status === 'submitted' && (USE_MOCK || selected.available_actions?.includes('withdraw'));
     const canDownloadConclusion = approved(selected);
     const deadline = selected.first_disclosure_date || selected.publication_date;
     const afterAcceptance =
@@ -171,9 +178,28 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
       selected.status === 'archived';
 
     return (
-      <main className="requests-page">
-        <button className="back-button" onClick={() => onSelect(null)}>← Назад</button>
-        <h1>Заявка №{selected.id} · {selected.title || 'Без названия'}</h1>
+      <main className="requests-page author-detail">
+        <button className="back-button" onClick={() => onSelect(null)}>← Назад к списку</button>
+        <header className="detail-head">
+          <div className="detail-meta"><span>Заявка №{selected.id}</span><Status f={selected} /></div>
+          <h1>{selected.title || 'Без названия'}</h1>
+          {selected.status_message && selected.status !== 'rejected' && <p>{selected.status_message}</p>}
+        {(canEdit || canWithdraw) && (
+          <div className="request-actions">
+            {canEdit && (
+              <button className="new-request-button" onClick={() => onEdit(selected.id)}>
+                {editLabel(selected)}
+              </button>
+            )}
+            {canWithdraw && (
+              <button className="withdraw-button" onClick={handleWithdraw} disabled={withdrawing}>
+                {withdrawing ? 'Отзываем…' : 'Отозвать заявку'}
+              </button>
+            )}
+          </div>
+        )}
+
+        </header>
         {error && <div role="alert" className="error">{error}</div>}
         {selected.original_id && <div className="request-card">
           <button className="back-button" onClick={() => onSelect(selected.original_id!)}>Исходная заявка №{selected.original_id}</button>
@@ -190,15 +216,14 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
         )}
 
         <div className="request-card">
-          <p><strong>Статус:</strong> <Status f={selected} /></p>
-          {selected.status_message && selected.status !== 'rejected' && <p>{selected.status_message}</p>}
+          <h2>О материале</h2>
           <div className="record-columns">
             <div>
               <p><strong>Вид:</strong> {typeLabel(selected.type)}</p>
               <p><strong>Направление:</strong> {selected.field_name ?? '—'}</p>
               <p><strong>Место публикации:</strong> {selected.publication_place ?? '—'}</p>
-              <p><strong>Дата публикации:</strong> {selected.publication_date ?? '—'}</p>
-              <p><strong>Язык:</strong> {selected.language === 'ru' ? 'Русский' : selected.language === 'en' ? 'Английский' : 'Другой иностранный'}</p>
+              <p><strong>Дата публикации:</strong> {calendar(selected.publication_date)}</p>
+              <p><strong>Язык:</strong> {!selected.language ? '—' : selected.language === 'ru' ? 'Русский' : selected.language === 'en' ? 'Английский' : 'Другой иностранный'}</p>
               {selected.russian_title && <p>Перевод названия: {selected.russian_title}</p>}
             </div>
             <div>
@@ -207,11 +232,16 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
               {selected.print_sheets && <p>Печатные листы: {selected.print_sheets}</p>}
               <p><strong>Создана:</strong> {new Date(selected.created_at).toLocaleString('ru')}</p>
               {selected.submitted_at && <p><strong>Отправлена:</strong> {new Date(selected.submitted_at).toLocaleString('ru')}</p>}
-              <p>Первое раскрытие: {deadline || '—'} · версия подачи: {selected.version || '—'}</p>
-              {deadline && !canDownloadConclusion && <p className={selected.is_critical ? 'critical' : ''}>
+              <p>Первое раскрытие: {calendar(deadline)}</p>
+              {selected.contact && <p>Почта для связи: {selected.contact}</p>}
+              {selected.supervisor && <p>Научный руководитель: {selected.supervisor}</p>}
+              {deadline && !canDownloadConclusion && !['withdrawn', 'archived', 'approved'].includes(selected.status) && <p className={selected.is_critical ? 'critical' : ''}>
                 {selected.is_critical && 'Критический срок • '}до раскрытия осталось рабочих дней: {workingDays(deadline)}</p>}
             </div>
           </div>
+        </div>
+        {!!(selected.files.length || selected.certificates?.length) && <section className="request-card">
+          <h2>Документы</h2>
           {selected.files.map(file => <DocumentActions key={file.id} id={selected.id}
             doc={{ ...file, label: fileLabels[file.type] || 'Документ' }} load={downloadFile} />)}
           {selected.certificates?.map(c => <details key={c.version}>
@@ -222,22 +252,7 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
                 onClick={() => saveFile(selected.id, fileId, 'certificate-v' + c.version + '.' + ext)}>{ext.toUpperCase()}</button>)}
             {c.scan && <DocumentActions id={selected.id} doc={{ ...c.scan, label: 'Скан справки' }} load={downloadFile} />}
           </details>)}
-        </div>
-
-        {(canEdit || canWithdraw) && (
-          <div className="request-actions">
-            {canEdit && (
-              <button className="new-request-button" onClick={() => onEdit(selected.id)}>
-                {editLabel(selected)}
-              </button>
-            )}
-            {canWithdraw && (
-              <button className="withdraw-button" onClick={handleWithdraw} disabled={withdrawing}>
-                {withdrawing ? 'Отзываем…' : 'Отозвать заявку'}
-              </button>
-            )}
-          </div>
-        )}
+        </section>}
 
         {selected.status === 'external' && selected.memo && <MemoPanel key={selected.id} form={selected} onChange={setSelected} />}
         {!USE_MOCK && selected.status === 'approved' && selected.available_actions?.includes('upload_theses') &&
@@ -293,13 +308,18 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
             <small>{new Date(event.created_at).toLocaleString('ru')}</small> · {historyLabels[event.action] ?? event.action}
             {event.comment && <p>{event.comment}</p>}
           </li>)}</ol>
-          {selected.versions?.map(v => <details key={v.version}>
+        </section>
+        {!!selected.versions?.length && <section className="request-card">
+          <h2>Версии заявки</h2>
+          {selected.versions.slice().reverse().map(v => <details key={v.version}>
             <summary>Подача v{v.version} · {new Date(v.submitted_at).toLocaleString('ru')}</summary>
-            <p>{v.data.title} · {v.data.publication_place} · {v.data.publication_date} {v.certificate_version && '· справка v' + v.certificate_version}</p>
+            <p>{v.data.title} · {v.data.publication_place} · {calendar(v.data.publication_date)} {v.certificate_version && '· справка v' + v.certificate_version}</p>
+            <p>Направление: {v.data.field || '—'} · Первое раскрытие: {calendar(v.data.first_disclosure_date || v.data.publication_date)}</p>
+            {v.data.coauthors?.length > 0 && <p>Соавторы: {v.data.coauthors.map(c => c.full_name).join(', ')}</p>}
             {v.files.map(file => <button key={file.id} className="back-button" disabled={pending}
               onClick={() => saveFile(selected.id, file.id, file.name)}>{file.name}</button>)}
           </details>)}
-        </section>
+        </section>}
       </main>
     );
   }

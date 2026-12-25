@@ -10,7 +10,7 @@ export interface FormsApi {
   createForm(data: FormDraft): Promise<Form>;
   updateForm(id: number, data: FormDraft, revision: Revision): Promise<Form>;
   submitForm(id: number, revision: Revision, confirmed: boolean): Promise<Form>;
-  withdrawForm(id: number): Promise<Form>;
+  withdrawForm(id: number, revision: Revision): Promise<Form>;
   uploadFile(id: number, file: File, type: UploadKind, revision: Revision, certificateId?: number): Promise<Form>;
   getReturns(id: number): Promise<FormReturn[]>;
   downloadFile(id: number, fileId: number): Promise<Blob>;
