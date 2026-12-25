@@ -22,7 +22,23 @@ export async function testRegistration() {
   const name = 'Анна-Мария де Ла Крус';
   const password = ' 123456 ';
   const json = (status, body) => new Response(JSON.stringify(body), { status });
+  const profile = { id: 1, full_name: name, email: address, role: 'author' };
+  let loginFails = true, profileFails = false, logins = 0, profiles = 0;
   window.fetch = async (path, options) => {
+    if (path === '/login') {
+      logins++;
+      const input = JSON.parse(options.body);
+      correct &&= input.email === address && input.password === password && !options.headers.has('Authorization');
+      return loginFails ? json(401, {}) : json(200, {
+        access_token: 'fixture-access', refresh_token: 'fixture-refresh', token_type: 'bearer',
+      });
+    }
+    if (path === '/me') {
+      profiles++;
+      correct &&= options.headers.get('Authorization') === 'Bearer fixture-access';
+      return profileFails ? json(503, {}) : json(200, profile);
+    }
+    if (path.startsWith('/forms?')) return json(200, []);
     calls++;
     const body = JSON.parse(options.body);
     correct &&= path === '/register' && options.method === 'POST' &&
@@ -83,10 +99,34 @@ export async function testRegistration() {
     await submit();
     await submit();
     check(calls === 7 && correct && one('button[type=submit]').disabled, 'single POST and exact DTO');
-    finish(json(201, { id: 1, full_name: name, email: address, role: 'author' }));
+    check(logins === 0, 'no login on registration error');
+    finish(json(201, profile));
     await wait();
     check(!one('#full_name') && one('[role=status]') && one('#email').value === address &&
-      !one('#password').value && !getToken(), 'login without automatic authentication');
+      !one('#password').value && !getToken() && logins === 1 && calls === 7 &&
+      one('[role=status]').textContent.includes('Аккаунт создан'), 'manual login after automatic login failure');
+    loginFails = false;
+    for (profileFails of [true, false]) {
+      one('a[href="#/register"]').click();
+      await wait();
+      await fill('full_name', name);
+      await fill('email', address);
+      await fill('password', password);
+      reply = () => json(201, profile);
+      await submit();
+      if (profileFails) check(!getToken() && one('#email').value === address && !one('#password').value, 'failed profile cleanup');
+    }
+    check(correct && calls === 9 && logins === 3 && profiles === 2, 'one login per successful registration');
+    check(one('.requests-page') && one('.role-author') && getToken() && !location.hash, 'author dashboard');
+    one('.logout-button').click();
+    await wait();
+    check(!getToken() && one('.login-card'), 'logout');
+    await fill('email', address);
+    await fill('password', password);
+    await submit();
+    check(one('.role-author') && calls === 9 && logins === 4, 'ordinary login');
+    one('.logout-button').click();
+    await wait();
     return { registration: count };
   } finally {
     window.fetch = original;

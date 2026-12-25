@@ -1,6 +1,6 @@
 import { demoAccounts } from './directory';
 export { demoAccounts, demoAuthors } from './directory';
-import { apiRequest, ApiError, expireSession, getToken, setToken, USE_MOCK } from './client';
+import { apiRequest, ApiError, expireSession, getToken, saveSession, setToken, USE_MOCK } from './client';
 import { store } from './mockStore';
 import type { LoginResponse, RegisterRequest, RegisterResponse, User } from '../types';
 
@@ -63,12 +63,18 @@ export async function login(email: string, password: string): Promise<LoginRespo
   const data = await apiRequest<LoginResponse>('/login', {
     method: 'POST', body: JSON.stringify({ email, password }),
   });
-  setToken(data.access_token);
+  saveSession(data);
   return data;
 }
 
 export async function fetchMe(): Promise<User> {
-  return USE_MOCK ? store(false, () => mockUser()) : apiRequest<User>('/me');
+  if (USE_MOCK) return store(false, () => mockUser());
+  const profile = await apiRequest<User>('/me', { cache: 'no-store' });
+  if (!Number.isInteger(profile.id) || typeof profile.email !== 'string' || !profile.email ||
+      typeof profile.full_name !== 'string' || !['admin','IECC_secretary','author','expert'].includes(profile.role)) {
+    throw new ApiError(403, 'INVALID_PROFILE', 'Не удалось получить профиль и роль пользователя');
+  }
+  return profile;
 }
 
 export async function logout(): Promise<void> {

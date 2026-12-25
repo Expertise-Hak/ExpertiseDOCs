@@ -1,13 +1,13 @@
 import { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import type { ReactNode } from 'react';
 import { demoSignIn, login as apiLogin, fetchMe, logout as apiLogout } from '../api/auth';
-import { USE_MOCK, getToken, setToken, setUnauthorizedHandler } from '../api/client';
+import { USE_MOCK, getToken, setToken, setUnauthorizedHandler, watchSessionChange } from '../api/client';
 import type { User } from '../types';
 
 interface AuthState {
   user: User | null;
   loading: boolean;
-  signIn: (email: string, password: string) => Promise<void>;
+  signIn: (email: string, password: string, expectedId?: number) => Promise<void>;
   signInDemo: (email: string) => Promise<void>;
   signOut: () => Promise<void>;
 }
@@ -21,6 +21,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     return setUnauthorizedHandler(() => setUser(null));
   }, []);
+
+  useEffect(watchSessionChange, []);
 
   useEffect(() => {
     if (!getToken()) {
@@ -59,10 +61,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [user]);
 
-  const signIn = useCallback(async (email: string, password: string) => {
-    await apiLogin(email, password);
-    const me = await fetchMe();
-    setUser(me);
+  const signIn = useCallback(async (email: string, password: string, expectedId?: number) => {
+    const session = await apiLogin(email, password);
+    try {
+      const me = await fetchMe();
+      if (expectedId !== undefined && me.id !== expectedId) throw Error('Профиль не соответствует регистрации');
+      if (getToken() !== session.access_token) throw Error('Сессия изменилась');
+      setUser(me);
+    } catch (error) {
+      if (getToken() === session.access_token) setToken(null);
+      throw error;
+    }
   }, []);
 
   const signInDemo = useCallback(async (email: string) => {
