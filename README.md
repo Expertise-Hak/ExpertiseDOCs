@@ -26,6 +26,26 @@ docker compose up -d --build --wait
 - Для разработки с Vite используйте `VITE_USE_MOCK=false npm run dev --prefix frontend`. Адрес FastAPI при необходимости переопределяется через `VITE_API_PROXY_TARGET`.
 - Чистая база содержит начальные роли. Для работы мастера заявок загрузите утверждённые направления в справочник `fields`. [Покрытие сценариев по ролям](docs/migration.md#покрытие-сценариев).
 
+## Образы в GitHub Container Registry
+
+При push в `dev` или `master` CI собирает образы для `linux/amd64`, проверяет их в Compose и передаёт в job `publish`. Job публикует эти же образы с полным SHA коммита в качестве тега. Для pull request выполняется только `integration`.
+
+Выберите полный SHA из успешного прогона `publish` и загрузите оба образа с этим тегом.
+
+```bash
+commit_sha='ПОДСТАВЬТЕ_ПОЛНЫЙ_SHA'
+docker pull --platform linux/amd64 "ghcr.io/expertise-hak/expertisedocs-api:$commit_sha"
+docker pull --platform linux/amd64 "ghcr.io/expertise-hak/expertisedocs-frontend:$commit_sha"
+```
+
+Если пакет закрыт, перед загрузкой войдите в GHCR с учётной записью, которой выдан доступ к пакету, и токеном GitHub с правом `read:packages`. Передавайте токен через стандартный ввод.
+
+```bash
+printf '%s' "$GHCR_READ_TOKEN" | docker login ghcr.io --username "$GHCR_USERNAME" --password-stdin
+```
+
+Публикация из CI использует встроенный `GITHUB_TOKEN`. Если пакеты уже созданы отдельно от репозитория, им нужен доступ GitHub Actions для `Expertise-Hak/ExpertiseDOCs`.
+
 ## HTTPS
 
 Порядок такой же, как в `med-sanatoriums-search`. Укажите домен, направленный на сервер, и откройте порты 80 и 443. В `.env` установите `DOMAIN`, `COMPOSE_PROFILES=web` и `NGINX_CONF=bootstrap`.
