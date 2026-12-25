@@ -54,6 +54,12 @@ class CoauthorOut(BaseModel):
     work_position: str = Field(default='', max_length=255)
 
 
+class FieldCreate(BaseModel):
+    code: str = Field(max_length=100)
+    name: str = Field(max_length=255)
+    description: str | None = Field(default=None, max_length=4000)
+
+
 class FormDraftCreate(BaseModel):
     type: str | None = Field(default=None, max_length=100)
     title: str | None = Field(default=None, max_length=1000)

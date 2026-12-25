@@ -481,6 +481,24 @@ def list_fields(db: Session = Depends(get_db), user: User = Depends(require_role
         for item in db.query(Field).filter(Field.is_active.is_(True)).order_by(Field.name).all()]
 
 
+@app.post("/admin/fields", status_code=201, tags=["Admin"], summary="Создать направление")
+def create_field(data: FieldCreate, db: Session = Depends(get_db),
+                 admin: User = Depends(require_role("admin"))):
+    existing = db.query(Field).filter(Field.code == data.code).first()
+    if existing:
+        raise HTTPException(status_code=409, detail="Направление с таким кодом уже существует")
+    field = Field(code=data.code, name=data.name, description=data.description)
+    db.add(field)
+    try:
+        db.commit()
+        db.refresh(field)
+    except Exception:
+        db.rollback()
+        raise
+    return {"id": field.id, "name": field.name, "code": field.code,
+            "description": field.description, "is_active": field.is_active}
+
+
 @app.post('/forms', response_model=FormResponse, status_code=201, tags=['Author'], summary='Создать черновик заявки')
 def create_form(data: FormDraftCreate, db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
     form = Form(author_id=user.id, status=FormStatus.DRAFT)
