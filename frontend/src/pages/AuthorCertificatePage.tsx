@@ -3,6 +3,8 @@ import { listMyForms, getForm, generateCertificate, signCertificate, downloadFil
 import { downloadBlob } from '../api/download';
 import { editable, currentCertificate, detailsError, draftOf, allStudents } from '../api/authorRules';
 import type { Form } from '../types';
+import { FileUpload } from './FileUpload';
+import { DocumentActions } from './DocumentPreview';
 
 function Preview({ id, pdf }: { id: number; pdf: number }) {
   const [url, setUrl] = useState('');
@@ -79,15 +81,10 @@ export function CertificatePanel({ form, onChange, busy, setBusy }: PanelProps) 
           onClick={() => run(() => signCertificate(form.id, form.revision, checked, cert.id))}>Зафиксировать подписание</button>
       </> : <>
         <p>Подписание зафиксировал(а) {cert.signed_by} · {new Date(cert.signed_at).toLocaleString('ru')}</p>
-        {cert.scan ? <button className="save-draft-button" disabled={busy}
-          onClick={() => download(cert.scan!.id, cert.scan!.name)}>Скачать скан · {cert.scan.name}</button>
-          : <label className="form-row">Скан с подписями • PDF, JPEG или PNG
-            <input disabled={busy} type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={e => {
-              const file = e.target.files?.[0];
-              e.target.value = '';
-              if (file) run(() => uploadFile(form.id, file, 'certificate_scan', form.revision, cert.id));
-            }} />
-          </label>}
+        {cert.scan ? <DocumentActions id={form.id} doc={{ ...cert.scan, label: 'Скан справки' }} load={downloadFile} />
+          : <FileUpload key={cert.id} label="Скан с подписями • PDF, JPEG или PNG" accept=".pdf,.jpg,.jpeg,.png"
+              busy={busy} setBusy={setBusy} onChange={onChange}
+              upload={file => uploadFile(form.id, file, 'certificate_scan', form.revision, cert.id)} />}
       </>}
     </>}
     {busy && <p role="status">Обработка…</p>}

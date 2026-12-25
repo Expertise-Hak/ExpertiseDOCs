@@ -1,4 +1,5 @@
 import type { LoginResponse } from '../types';
+import { readDocument } from './download';
 
 const API_BASE = '';
 export const USE_MOCK = import.meta.env.VITE_USE_MOCK !== 'false';
@@ -121,9 +122,7 @@ export async function apiRequest<T>(
     return apiRequest<T>(path, options, expectedStatus, true);
   }
   if (response.ok && headers.get('Accept') === 'application/octet-stream') {
-    if (/text\/html|application\/json/i.test(response.headers.get('Content-Type') ?? ''))
-      throw new ApiError(response.status, 'INVALID_RESPONSE', 'Вместо файла получен некорректный ответ');
-    return await response.blob() as T;
+    return await readDocument(response) as T;
   }
 
   let payload: unknown = null;
