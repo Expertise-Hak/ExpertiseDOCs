@@ -54,10 +54,10 @@ async function withCertificates(form: Form): Promise<Form> {
     pdf: c.pdf_file_id, docx: c.docx_file_id, signed_by: c.signed_by_name ?? undefined,
     signed_at: c.signed_at ?? undefined,
     scan: c.scan_file_id ? { id: c.scan_file_id, name: scanName(c) } : undefined,
-    valid: i === versions.length - 1 && c.title.trim() === form.title?.trim() &&
+    valid: c.version > (form.invalidated_through ?? 0) && i === versions.length - 1 && c.title.trim() === form.title?.trim() &&
       c.material_type === wireType(form.type) && Number(c.print_sheets) === Number(form.print_sheets),
   }));
-  return { ...adaptForm(form), certificates, russian_title: versions[versions.length - 1]?.russian_title ?? '' };
+  return { ...adaptForm(form), certificates, russian_title: form.russian_title ?? versions[versions.length - 1]?.russian_title ?? '' };
 }
 
 function wireDraft(d: FormDraft) {
@@ -78,8 +78,11 @@ function wireDraft(d: FormDraft) {
     print_sheets: d.print_sheets || null, editor: d.editor || null,
     publication_date: d.publication_date || null, publication_place: d.publication_place,
     first_disclosure_date: d.first_disclosure_date || null,
-    coauthors: d.coauthors.map(({ full_name, organization, work_position }) =>
-      ({ full_name, organization, work_position })),
+    contact: d.contact.trim() || null, student: d.student,
+    supervisor: allStudents(d) ? d.supervisor.trim() : '',
+    russian_title: d.language === 'ru' ? '' : d.russian_title.trim(),
+    coauthors: d.coauthors.map(({ full_name, organization, work_position, student }) =>
+      ({ full_name, organization, work_position, student: !!student })),
   };
 }
 
@@ -87,10 +90,10 @@ async function unsupported(): Promise<never> {
   throw Error('Операция пока доступна только в демонстрационном режиме');
 }
 
-export function patchDraft(id: number, data: FormDraft, keepField = false) {
+export function patchDraft(id: number, data: FormDraft, keepField = false, revision?: number) {
   const draft = wireDraft(data);
   // PATCH distinguishes a missing field (unchanged) from null (clear).
-  const body = JSON.stringify(keepField ? { ...draft, field: undefined } : draft);
+  const body = JSON.stringify({ ...draft, field: keepField ? undefined : draft.field, revision });
   return apiRequest<Form>(`/forms/${id}`, { method: 'PATCH', body }).then(withCertificates);
 }
 
@@ -110,10 +113,10 @@ export const formsApiReal: FormsApi = {
   getForm: (id) => currentForm(id).then(withCertificates),
   createForm: (data) =>
     apiRequest<Form>('/forms', { method: 'POST', body: JSON.stringify(wireDraft(data)) }).then(adaptForm),
-  updateForm: (id, data) => patchDraft(id, data),
+  updateForm: (id, data, revision) => patchDraft(id, data, false, revision),
   submitForm: (id, _revision, confirmed) =>
     apiRequest<Form>(`/forms/${id}/submit`, {
-      method: 'POST', body: JSON.stringify({ confirm_completeness: confirmed }),
+      method: 'POST', body: JSON.stringify({ confirm_completeness: confirmed, revision: _revision }),
     }).then(adaptForm),
   async uploadFile(id, file, type, _revision, certificateId) {
     if (type !== 'certificate_scan') return attachDocument(id, file, type);
@@ -159,8 +162,8 @@ async function currentForm(id: number) {
   return form;
 }
 
-function setAttachments(id: number, file_ids: number[]) {
-  return fileRequest<Form>('/forms/' + id, { method: 'PATCH', body: JSON.stringify({ file_ids }) }).then(adaptForm);
+function setAttachments(id: number, file_ids: number[], revision?: number) {
+  return fileRequest<Form>('/forms/' + id, { method: 'PATCH', body: JSON.stringify({ file_ids, revision }) }).then(adaptForm);
 }
 
 export async function attachDocument(id: number, file: File, type: DocumentKind, replaceId?: number) {
@@ -188,7 +191,7 @@ export async function attachDocument(id: number, file: File, type: DocumentKind,
       const ids = current.files.filter(x => x.id !== target).map(x => x.id);
       const updated = theses
         ? adaptForm(await fileRequest<Form>('/forms/' + id + '/files/' + stored.id, { method: 'POST' }))
-        : await setAttachments(id, [...ids, stored.id]);
+        : await setAttachments(id, [...ids, stored.id], current.revision);
       if (updated.id !== id || !linked(updated)) throw Error('Файл отсутствует в ответе сервера.');
       return refreshAfterChange(id, linked, updated);
     } catch (e) {
@@ -206,7 +209,7 @@ export async function detachFile(id: number, fileId: number) {
   if (!editable(form) || !form.files.some(f => f.id === fileId && ['material','abstract','research'].includes(f.type)))
     throw Error('Вложение недоступно для удаления. Обновите заявку.');
   const file_ids = form.files.filter(f => f.id !== fileId).map(f => f.id);
-  const updated = await setAttachments(id, file_ids);
+  const updated = await setAttachments(id, file_ids, form.revision);
   if (updated.id !== id || updated.files.some(f => f.id === fileId)) throw Error('Снятие вложения не подтверждено.');
   return refreshAfterChange(id, f => !f.files.some(x => x.id === fileId), updated);
 }

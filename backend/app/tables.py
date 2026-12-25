@@ -325,3 +325,14 @@ class FinalConclusion(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     __table_args__ = (UniqueConstraint('form_id', 'version'),)
     form = relationship("Form", back_populates="final_conclusions")
+
+
+class AuthorDetails(Base):
+    __tablename__ = "form_author_details"
+    form_id = Column(BigInteger, ForeignKey("forms.id", ondelete="CASCADE"), primary_key=True)
+    contact = Column(String(254))
+    student = Column(Boolean, nullable=False, default=False)
+    student_coauthors = Column(ARRAY(BigInteger), nullable=False, default=list)
+    supervisor = Column(String(255), nullable=False, default="")
+    russian_title = Column(String(1000), nullable=False, default="")
+    invalidated_through = Column(Integer, nullable=False, default=0)

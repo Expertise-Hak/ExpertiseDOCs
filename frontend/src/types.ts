@@ -84,6 +84,7 @@ export interface Form {
   print_sheets?: string | null;
   author_name?: string;
   author_organization?: string;
+  invalidated_through?: number;
   contact?: string;
   student?: boolean;
   supervisor?: string;

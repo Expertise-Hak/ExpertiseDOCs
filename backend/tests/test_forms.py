@@ -148,6 +148,9 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
     assert client.post(certificate + "/scan", files=scan, headers=author).status_code == 409
     checked(client.post(certificate + "/sign", json={}, headers=author))
     checked(client.post(certificate + "/scan", files=scan, headers=author))
+    missing = client.post(path + "/submit", json={}, headers=author)
+    assert missing.status_code == 422 and "контактный email автора" in missing.json()["detail"]["missing"]
+    checked(client.patch(path, json={"contact": "author@sirius.ru"}, headers=author))
     assert client.post(path + "/submit", json={"confirm_completeness": False}, headers=author).status_code == 422
     assert checked(client.post(path + "/submit", json={}, headers=author))["status"] == "submitted"
     assert client.post(path + "/submit", json={}, headers=author).status_code == 409
@@ -160,6 +163,7 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
         assert client.get(submitted_file, headers=admin).status_code == 403
     assert client.patch(path, json={"title": "Изменение"}, headers=author).status_code == 409
     card = checked(client.get(office_path, headers=office))
+    assert card["contact"] == "author@sirius.ru"
     assert card["certificate"]["id"] == cert["id"]
     inspection = dict(submission_id=card["submission_id"], certificate_id=cert["id"],
                       marks={"word": True}, originals=False, note="Внутренняя отметка")
@@ -180,8 +184,22 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
     assert edited["status"] == "rejected"
     assert reason in edited["status_message"]
     assert checked(client.get("/secretary/forms", headers=office)) == []
+    assert edited["invalidated_through"] == cert["version"]
+    assert client.post(path + "/submit", json={}, headers=author).status_code == 422
+    cert = checked(client.post(path + "/certificate", json=dict(title=title, material_type="article",
+                                 print_sheets=1), headers=author), 201)
+    certificate = f"{path}/certificate/{cert['id']}"
+    checked(client.post(certificate + "/sign", json={}, headers=author))
+    scan = {"file": ("scan.pdf", client.get(f"/files/{cert['pdf_file_id']}", headers=author).content)}
+    checked(client.post(certificate + "/scan", files=scan, headers=author))
     resubmitted = checked(client.post(path + "/submit", json={}, headers=author))
     assert resubmitted["status"] == "submitted"
+    versions = checked(client.get(path, headers=author))["versions"]
+    assert [(v["version"], v["data"]["publication_place"], v["certificate_version"]) for v in versions] == [
+        (1, "Журнал", 1), (2, "Другой журнал", 2)]
+    assert versions[0]["files"][0]["id"] == upload["id"]
+    assert not db.scalar(text("SELECT has_table_privilege(current_user, 'form_submissions', 'UPDATE')"))
+    assert not checked(client.get(office_path, headers=office))["versions"]
     assert resubmitted["history"][-1]["action"] == "resubmitted"
     assert any(event["action"] == "returned" and event["comment"] == reason
                for event in resubmitted["history"])
@@ -191,6 +209,8 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
     current = checked(client.get(office_path, headers=office))
     assert current["version"] == 2
     inspection["submission_id"] = current["submission_id"]
+    assert client.post(office_path + "/accept", json=inspection, headers=office).status_code == 409
+    inspection["certificate_id"] = cert["id"]
     assert client.post(office_path + "/accept", headers=office).status_code == 409
     assert checked(client.post(office_path + "/accept", json=inspection, headers=office))["status"] == "accepted"
     assert client.post(office_path + "/accept", json=inspection, headers=office).status_code == 409
@@ -255,6 +275,7 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
     rows = checked(client.get("/expert/assignments", headers=reviewer))
     assert len(rows) == 1 and rows[0]["form_id"] == draft["id"]
     task = f"/expert/assignments/{rows[0]['assignment_id']}"
+    assert "author@sirius.ru" not in client.get(task, headers=reviewer).text
     assert client.get(task, headers=unassigned).status_code == 404
     assert client.get(file_url, headers=unassigned).status_code == 403
     assert client.get(file_url, headers=reviewer).status_code == 403
@@ -355,3 +376,25 @@ def test_chair_authority_requires_admin_and_is_revoked_on_block(client, db, acco
     assert not state()["enabled"]
     assert not db.scalar(text("SELECT has_table_privilege(current_user, 'chair_authority_events', 'DELETE')"))
     assert not db.scalar(text("SELECT has_table_privilege(current_user, 'chair_authority_events', 'UPDATE')"))
+
+
+def test_private_author_fields_round_trip_and_partial_updates(client, account):
+    _, _, _, author = account()
+    _, _, _, other = account()
+    invalid = {"contact": "employee@example.com"}
+    assert client.post("/forms", json=invalid, headers=author).status_code == 422
+    private = dict(student=True, contact="student@example.com", supervisor="Учебный Руководитель",
+                   language="en", russian_title="Перевод")
+    coauthor = dict(full_name="Второй Автор", student=True, organization="Университет")
+    created = checked(client.post("/forms", json=dict(private, coauthors=[coauthor]), headers=author), 201)
+    path = f"/forms/{created['id']}"
+    assert client.get(path, headers=other).status_code == 404
+    assert client.patch(path, json={"student": False}, headers=author).status_code == 422
+    checked(client.patch(path, json={"title": "Article", "revision": created["revision"]}, headers=author))
+    assert client.patch(path, json={"title": "Stale", "revision": created["revision"]}, headers=author).status_code == 409
+    assert client.post(path + "/submit", json={"revision": created["revision"]}, headers=author).status_code == 409
+    saved = checked(client.get(path, headers=author))
+    assert all(saved[key] == value for key, value in private.items())
+    assert saved["coauthors"][0]["student"] is True
+    assert "student@example.com" not in client.get("/forms", headers=author).text
+    assert checked(client.patch(path, json={"coauthors": []}, headers=author))["coauthors"] == []
