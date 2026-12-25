@@ -32,9 +32,16 @@ test('registration, denied login, author login and persistent draft through Ngin
     data: { title },
   });
   expect(draft.status()).toBe(201);
+  const { id } = await draft.json();
+  await page.setViewportSize({ width: 375, height: 812 });
   await page.reload();
+  await page.getByRole('searchbox', { name: 'Поиск по заявкам' }).fill(`№ ${id}`);
+  await page.getByRole('button', { name: `Продолжить черновик №${id}` }).click();
+  await expect(page.getByPlaceholder('Название материала')).toHaveValue(title);
+  await page.getByRole('button', { name: 'Назад к заявкам' }).click();
   await page.getByRole('button', { name: new RegExp(title) }).click();
   await expect(page.getByRole('heading', { name: new RegExp(title) })).toBeVisible();
+  await expect(page.getByText('Создан черновик', { exact: false })).toBeVisible();
 
   await page.route('**/logout', route => route.fulfill({ status: 503 }));
   const logoutButton = page.getByRole('button', { name: 'Выйти', exact: true });
