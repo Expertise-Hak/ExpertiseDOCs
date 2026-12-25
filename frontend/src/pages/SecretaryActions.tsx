@@ -102,6 +102,28 @@ export function Inspection({ f, run }: ActionProps) {
   </>;
 }
 
+export function RouteSelection({ f, run }: ActionProps) {
+  const fields = f.active_fields ?? [];
+  const [id, setId] = useState(f.field_id ?? 0);
+  const selected = fields.find(field => field.id === id);
+  const route = f.office?.route;
+  return <section className="request-card">
+    <h2>Направление и маршрут</h2>
+    <label className="form-row">Направление экспертизы
+      <select value={selected ? id : 0} onChange={event => setId(Number(event.target.value))}>
+        {!selected && <option value={0}>Выберите действующее направление</option>}
+        {fields.map(field => <option key={field.id} value={field.id}>{field.name}</option>)}
+      </select>
+    </label>
+    <p className="hint-text">{route ? 'Сохранён маршрут ' + route + ' · ' + f.field_name :
+      'Маршрут А для математической робототехники, Б для остальных направлений.'}</p>
+    {!fields.length && <p role="status">В справочнике нет действующих направлений.</p>}
+    <button className="save-draft-button" disabled={!selected || !f.event_id || (!!route && id === f.field_id)}
+      onClick={() => run({ kind: 'route', fieldId: id, eventId: f.event_id },
+        'Подтвердить направление «' + selected?.name + '»?')}>Подтвердить маршрут</button>
+  </section>;
+}
+
 export function Assignment({ f, run }: ActionProps) {
   const [fieldId, setField] = useState(f.field_id ?? 0);
   const field = MOCK_FIELDS.find(item => item.id === fieldId);

@@ -107,6 +107,8 @@ export interface Form {
   publication_date: string | null;
   field_id: number | null;
   field_name: string | null;
+  active_fields?: Field[];
+  event_id?: number;
   coauthors: Coauthor[];
   files: FormFile[];
   created_at: string;
