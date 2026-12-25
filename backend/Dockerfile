@@ -14,7 +14,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY ./app ./app
 COPY ./migrations ./migrations
 COPY migrate.py entrypoint.sh create_admin.py ./
-RUN mkdir -p /app/storage
+# Keep the boot script runnable even when the build context comes from Windows.
+RUN sed -i 's/\r$//' ./entrypoint.sh && mkdir -p /app/storage
 VOLUME ["/app/storage"]
 
 ENTRYPOINT ["sh", "./entrypoint.sh"]
