@@ -231,9 +231,27 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
         db.commit()
         members.append(member.id)
         colleagues.append(headers)
+    card = checked(client.get(office_path, headers=office))
+    selection = card["selection"]
+    assert selection["minimum"] == 3 and selection["quorum"] == 2
+    assert {item["id"] for item in selection["candidates"]} == set(members)
+    team = dict(expert_ids=members, event_id=card["event_id"], chair_id=expert.id)
+    assert client.post(assign, json=team, headers=office).status_code == 409
+    checked(client.put(f"/admin/chairs/{expert_user}", headers=admin, json=dict(enabled=True, revision=0)))
+    available = checked(client.get(office_path, headers=office))["selection"]["candidates"]
+    assert [item["id"] for item in available if item["chair"]] == [expert.id]
+    assert client.post(assign, json={**team, "event_id": 1}, headers=office).status_code == 409
     for _ in range(2):
-        assigned = checked(client.post(assign, json={"expert_ids": members}, headers=office))
+        assigned = checked(client.post(assign, json=team, headers=office))
         assert assigned["assigned_expert_ids"] == members
+    snapshot = db.execute(text("""
+        SELECT c.route, c.minimum, c.quorum, a.user_id FROM form_commissions c
+        JOIN chair_authority_events a ON a.id = c.chair_authority_id WHERE c.form_id = :fid
+    """), {"fid": draft["id"]}).one()
+    assert snapshot == ("Б", 3, 2, expert_user)
+    assert not db.scalar(text("SELECT has_table_privilege(current_user, 'form_commissions', 'UPDATE')"))
+    assert not db.scalar(text("SELECT has_table_privilege(current_user, 'form_commissions', 'DELETE')"))
+    assert client.post(assign, json={**team, "chair_id": members[-1]}, headers=office).status_code == 409
     rows = checked(client.get("/expert/assignments", headers=reviewer))
     assert len(rows) == 1 and rows[0]["form_id"] == draft["id"]
     task = f"/expert/assignments/{rows[0]['assignment_id']}"

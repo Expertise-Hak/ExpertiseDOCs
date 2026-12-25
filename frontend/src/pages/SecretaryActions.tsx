@@ -102,12 +102,48 @@ export function Inspection({ f, run }: ActionProps) {
   </>;
 }
 
+function CommissionSelection({ f, run }: ActionProps) {
+  const { minimum, quorum, candidates } = f.selection!;
+  const chairs = candidates.filter(c => c.chair);
+  const [chair, setChair] = useState(chairs[0]?.id ?? 0);
+  const [members, setMembers] = useState(() => {
+    const ids = candidates.map(c => c.id).slice(0, minimum);
+    if (chair && !ids.includes(chair)) ids[ids.length - 1] = chair;
+    return ids;
+  });
+  const issue = !chairs.length ? 'Нет доступного эксперта с полномочиями председателя.' :
+    members.length < minimum ? 'Не хватает экспертов: ' + (minimum - members.length) : '';
+  return <section className="request-card">
+    <h2>Состав комиссии · маршрут {f.office?.route}</h2>
+    <p>Выбрано {members.length} из {candidates.length}. Минимум {minimum}, кворум {quorum}.</p>
+    <label className="form-row">Председатель
+      <select value={chair} disabled={!chairs.length} onChange={event => {
+        const id = Number(event.target.value);
+        setChair(id);
+        if (!members.includes(id)) setMembers(members.map(member => member === chair ? id : member));
+      }}>
+        {!chairs.length && <option value={0}>Нет кандидатов</option>}
+        {chairs.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+      </select>
+    </label>
+    {candidates.map(c => <label key={c.id} className="sec-check">
+      <input type="checkbox" checked={members.includes(c.id)} disabled={c.id === chair}
+        onChange={e => setMembers(e.target.checked ? [...members, c.id] : members.filter(id => id !== c.id))} />
+      {c.name}{c.id === chair ? ' · председатель' : ''}{c.substitute ? ' · замещение' : ''}
+    </label>)}
+    {issue && <p role="status">{issue}</p>}
+    <button className="new-request-button" disabled={!!issue || !f.event_id}
+      onClick={() => run({kind:'team', members, chair, limits:{minimum, quorum}, eventId:f.event_id},
+        'Назначить комиссию и открыть экспертам доступ к материалам?')}>Начать экспертизу</button>
+  </section>;
+}
+
 export function RouteSelection({ f, run }: ActionProps) {
   const fields = f.active_fields ?? [];
   const [id, setId] = useState(f.field_id ?? 0);
   const selected = fields.find(field => field.id === id);
   const route = f.office?.route;
-  return <section className="request-card">
+  return <><section className="request-card">
     <h2>Направление и маршрут</h2>
     <label className="form-row">Направление экспертизы
       <select value={selected ? id : 0} onChange={event => setId(Number(event.target.value))}>
@@ -121,7 +157,9 @@ export function RouteSelection({ f, run }: ActionProps) {
     <button className="save-draft-button" disabled={!selected || !f.event_id || (!!route && id === f.field_id)}
       onClick={() => run({ kind: 'route', fieldId: id, eventId: f.event_id },
         'Подтвердить направление «' + selected?.name + '»?')}>Подтвердить маршрут</button>
-  </section>;
+  </section>
+    {selected && id === f.field_id && f.selection && <CommissionSelection f={f} run={run} />}
+  </>;
 }
 
 export function Assignment({ f, run }: ActionProps) {

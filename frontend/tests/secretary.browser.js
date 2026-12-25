@@ -208,6 +208,20 @@ export async function testSecretary() {
     };
     const routed = await secretaryReal.execute(id,7,{kind:'route',fieldId:3,eventId:42});
     check(routed.office.route === 'Б' && routed.event_id === 43, 'persisted route');
+    let assigned = false;
+    window.fetch = async (path, init) => {
+      if (path.endsWith('/assign')) {
+        const body = JSON.parse(init.body);
+        check(body.chair_id === 2 && body.expert_ids.join() === '1,2,3' && body.event_id === 43 &&
+          !('limits' in body), 'server controls quorum');
+        assigned = true;
+        return Response.json({form_id:id,assigned_expert_ids:body.expert_ids});
+      }
+      if (path.endsWith('/returns')) return Response.json([]);
+      return Response.json({id,status:'under_review',files:[],coauthors:[]});
+    };
+    const started = await secretaryReal.execute(id,7,{kind:'team',members:[1,2,3],chair:2,eventId:43});
+    check(assigned && started.status === 'under_review', 'assignment reload');
   } finally { window.fetch = savedFetch; }
   await logout();
   return { author:authorResult.checks, secretary:total, generationMs:edition.generationMs };

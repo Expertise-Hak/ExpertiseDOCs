@@ -56,6 +56,15 @@ export const secretaryReal: SecretaryApi = {
     return f;
   },
   async execute(id, _revision, cmd) {
+    if (cmd.kind === 'team') {
+      if (!cmd.eventId) throw Error('Обновите карточку заявки');
+      await apiRequest('/secretary/forms/' + id + '/assign', {
+        method: 'POST', body: JSON.stringify({
+          expert_ids: cmd.members, chair_id: cmd.chair, event_id: cmd.eventId,
+        }),
+      });
+      return secretaryReal.get(id);
+    }
     if (cmd.kind === 'route') {
       if (!cmd.eventId) throw Error('Обновите карточку заявки');
       const result = await apiRequest<SecretaryCard>(`/secretary/forms/${id}/route`, {
