@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr, Field, ConfigDict, field_validator
+from pydantic import StrictBool, BaseModel, EmailStr, Field, ConfigDict, field_validator
 from typing import Optional
 from datetime import date, datetime
 from decimal import Decimal
@@ -192,3 +192,18 @@ class AuthorCertificateResponse(BaseModel):
     scan_uploaded_at: datetime | None = None
     generation_ms: int
     audit: list[dict] = Field(default_factory=list)
+
+
+class IntakeCheck(BaseModel):
+    submission_id: int = Field(gt=0)
+    certificate_id: int = Field(gt=0)
+    marks: dict[str, StrictBool]
+    originals: StrictBool
+    note: str = Field(default="", max_length=4000)
+
+
+class SecretaryCard(FormResponse):
+    submission_id: int | None
+    version: int
+    certificate: AuthorCertificateResponse | None
+    inspections: list[dict]

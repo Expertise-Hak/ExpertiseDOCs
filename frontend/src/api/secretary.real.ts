@@ -2,11 +2,37 @@ import { adaptForm } from './forms.real';
 import { downloadDocument } from './files.real';
 import { apiRequest } from './client';
 import type { Form, FormReturn } from '../types';
-import type { SecretaryApi } from './secretary.interface';
+import type { Check, SecretaryApi } from './secretary.interface';
 
 function adapt(form: Form): Form {
   if (['draft','rejected','withdrawn'].includes(form.status)) throw Error('Текущая редакция недоступна секретарю');
   return adaptForm(form);
+}
+
+interface SecretaryCard extends Form {
+  submission_id?: number;
+  inspections?: Check[];
+  certificate?: {
+    id: number; version: number; pdf_file_id: number; docx_file_id: number;
+    signed_at?: string; signed_by_name?: string; scan_file_id?: number;
+    generation_ms: number; all_authors_are_students: boolean;
+  };
+}
+
+function card(row: SecretaryCard) {
+  const form = adapt(row);
+  const c = row.certificate;
+  if (c) {
+    form.certificates = [{
+      id: c.id, version: c.version, valid: true, pdf: c.pdf_file_id, docx: c.docx_file_id,
+      signed_at: c.signed_at, signed_by: c.signed_by_name, generation_ms: c.generation_ms,
+      scan: c.scan_file_id ? { id: c.scan_file_id, name: 'Скан справки' } : undefined,
+    }];
+    form.all_authors_are_students = c.all_authors_are_students;
+  }
+  form.revision = row.submission_id;
+  form.office = { checks: row.inspections };
+  return form;
 }
 
 export async function createConclusionDraft(id: number, content: string) {
@@ -24,11 +50,23 @@ export const secretaryReal: SecretaryApi = {
     return items.filter(f => !['draft','rejected','withdrawn'].includes(f.status)).map(adapt);
   },
   async get(id) {
-    const f = adapt(await apiRequest<Form>('/secretary/forms/' + id, { cache: 'no-store' }));
+    const f = card(await apiRequest<SecretaryCard>('/secretary/forms/' + id, { cache: 'no-store' }));
     f.returns = await apiRequest<FormReturn[]>('/secretary/forms/' + id + '/returns');
     return f;
   },
   async execute(id, _revision, cmd) {
+    if (cmd.kind === 'check' || cmd.kind === 'accept') {
+      const inspection = cmd.kind === 'check' ? cmd : cmd.inspection;
+      if (!_revision || !inspection?.certificateId) throw Error('Обновите карточку заявки');
+      const endpoint = cmd.kind === 'check' ? 'inspection' : 'accept';
+      const result = await apiRequest<SecretaryCard>(`/secretary/forms/${id}/${endpoint}`, {
+        method: 'POST', body: JSON.stringify({
+          submission_id: _revision, certificate_id: inspection.certificateId,
+          marks: inspection.marks, originals: inspection.originals, note: inspection.note,
+        }),
+      });
+      return card(result);
+    }
     if (cmd.kind === 'return') {
       const reason = [cmd.reason.trim(), cmd.note.trim()].filter(Boolean).join(' — ');
       if (reason.trim().length < 3 || reason.length > 4000) throw Error('Причина должна содержать от 3 до 4000 символов');
@@ -43,8 +81,10 @@ export const secretaryReal: SecretaryApi = {
     throw Error('Нет полного контракта для этой операции');
   },
   async download(id, fileId) {
-    const f = adapt(await apiRequest<Form>('/secretary/forms/' + id, { cache: 'no-store' }));
-    if (f.id !== id || !f.files.some(x => x.id === fileId)) throw Error('Нет доступа к файлу');
+    const f = card(await apiRequest<SecretaryCard>('/secretary/forms/' + id, { cache: 'no-store' }));
+    const cert = f.certificates?.[0];
+    const linked = f.files.some(x => x.id === fileId) || [cert?.pdf, cert?.docx, cert?.scan?.id].includes(fileId);
+    if (f.id !== id || !linked) throw Error('Нет доступа к файлу');
     return downloadDocument(fileId);
   },
   async exportRegistry() { throw Error('Контракт экспорта пока не согласован'); },

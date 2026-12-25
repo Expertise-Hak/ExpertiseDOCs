@@ -18,8 +18,8 @@ export function checks(f: Form) {
     format: 'Вид материала, язык и число печатных листов сверены',
     people: 'ФИО автора, соавторов и сведения о редакторе сверены',
     affiliation: 'Аффилиация и контакт автора проверены',
-    ...(f.language !== 'ru' ? { abstract: 'Русский реферат содержит перевод заголовка и инициалы всех авторов' } : {}),
-    ...(allStudents(draftOf(f)) ? { students: 'Есть подписи обучающегося и научного руководителя' } : {}),
+    ...(!['ru','русский','russian'].includes((f.language || 'ru').trim().toLowerCase()) ? { abstract: 'Русский реферат содержит перевод заголовка и инициалы всех авторов' } : {}),
+    ...((f.all_authors_are_students ?? allStudents(draftOf(f))) ? { students: 'Есть подписи обучающегося и научного руководителя' } : {}),
   };
   return Object.entries(items);
 }

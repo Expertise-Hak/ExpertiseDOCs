@@ -72,6 +72,7 @@ export interface FormFile {
 }
 
 export interface Form {
+  all_authors_are_students?: boolean;
   id: number;
   author_id: number;
   status: FormStatus;

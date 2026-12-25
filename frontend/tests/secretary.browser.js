@@ -186,7 +186,20 @@ export async function testSecretary() {
       : Response.json({detail:'Отказ'}, {status:403});
     check((await secretaryReal.list()).length === 1, 'real DTO draft exclusion');
     await deny(()=>secretaryReal.get(77), /Отказ/);
-    await deny(()=>secretaryReal.execute(id,1,{kind:'accept',inspection}), /Нет полного контракта/);
+    await deny(()=>secretaryReal.execute(id,1,{kind:'accept',inspection}), /Обновите карточку/);
+    const verified = {...inspection, certificateId: 31};
+    await deny(()=>secretaryReal.execute(id,7,{kind:'accept',inspection:verified}), /Отказ/);
+    window.fetch = async (path, init) => {
+      const body = JSON.parse(init.body);
+      check(path === '/secretary/forms/' + id + '/accept' && init.method === 'POST', 'real acceptance endpoint');
+      check(body.submission_id === 7 && body.certificate_id === 31 && body.marks.word &&
+        body.originals === false && body.note === inspection.note, 'real inspection payload');
+      return Response.json({id,status:'accepted',files:[],coauthors:[],submission_id:7,
+        certificate:{id:31,scan_file_id:55},inspections:[body]});
+    };
+    const accepted = await secretaryReal.execute(id,7,{kind:'accept',inspection:verified});
+    check(accepted.status === 'accepted' && accepted.revision === 7 &&
+      accepted.certificates[0].scan.id === 55 && accepted.office.checks[0].note === inspection.note, 'real acceptance card');
   } finally { window.fetch = savedFetch; }
   await logout();
   return { author:authorResult.checks, secretary:total, generationMs:edition.generationMs };
