@@ -1,3 +1,4 @@
+import './authorQueue.css';
 import { useEffect, useState } from 'react';
 import { approved, draftOf, editable, typeLabel, workingDays } from '../api/authorRules';
 import { MemoPanel } from './MemoPanel';
@@ -303,6 +304,12 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
     );
   }
 
+  const quickFilters = [
+    ['all', 'Все заявки'], ['rejected', 'На доработку'], ['draft', 'Черновики'], ['approved', 'Завершены'],
+  ] as const;
+  const counts = new Map<string, number>();
+  for (const item of forms) counts.set(item.status, (counts.get(item.status) ?? 0) + 1);
+  const reset = () => { setSearch(''); setFilter('all'); };
   const q = search.trim().replace(/^№\s*/, '').toLowerCase();
   const filtered = forms.filter((f) => {
     if (filter !== 'all' && f.status !== filter) return false;
@@ -311,7 +318,7 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
   });
 
   return (
-    <main className="requests-page">
+    <main className="requests-page author-queue">
       <div className="requests-header">
         <h1>Мои заявки</h1>
         <button className="new-request-button" onClick={onCreate}>+ Новая заявка</button>
@@ -319,16 +326,23 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
 
       {forms.length === 0 ? (
         <div className="empty-state">
-          <p>У вас пока нет заявок</p>
-          <button className="new-request-button" onClick={onCreate}>Создать новую</button>
+          <h2>У вас пока нет заявок</h2>
+          <p>Создайте заявку, чтобы отправить материал на экспертизу. Черновик можно сохранить и продолжить позже.</p>
         </div>
       ) : (
         <>
+          <div className="queue-tabs" role="group" aria-label="Быстрые фильтры">
+            {quickFilters.map(([value, label]) => {
+              const count = value === 'all' ? forms.length : counts.get(value) ?? 0;
+              return <button type="button" key={value} aria-pressed={filter === value}
+                onClick={() => setFilter(value)}>{label} <span>{count}</span></button>;
+            })}
+          </div>
           <div className="requests-filters">
             <label className="form-row">Поиск по заявкам
               <input
                 type="search"
-                placeholder="Номер, название, направление или место…"
+                placeholder="Номер или название"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
@@ -336,31 +350,38 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
             <label className="form-row">Статус
               <select value={filter} onChange={(e) => setFilter(e.target.value as FormStatus | 'all')}>
                 <option value="all">Все статусы</option>
-                {Object.entries(STATUS_LABELS).filter(([key]) => USE_MOCK || forms.some(f => f.status === key)).map(([k, v]) => (
+                {Object.entries(STATUS_LABELS).filter(([key]) => USE_MOCK || counts.has(key) || key === filter).map(([k, v]) => (
                   <option key={k} value={k}>{USE_MOCK ? v : forms.find(f => f.status === k)?.status_label || v}</option>
                 ))}
               </select>
             </label>
             {(search || filter !== 'all') && <button className="back-button"
-              onClick={() => {setSearch(''); setFilter('all');}}>Сбросить</button>}
+              onClick={reset}>Сбросить</button>}
           </div>
 
           <div className="requests-list">
-            {!filtered.length && <p className="empty-state">По вашему запросу заявок нет</p>}
+            {!filtered.length ? <p role="status" className="empty-state">
+              {q ? 'По вашему запросу заявок нет' : 'В этой категории пока нет заявок'}
+            </p> : <div className="queue-columns" aria-hidden="true">
+              <span>Материал</span><span>Статус</span><span>Дата раскрытия</span><span>Действие</span>
+            </div>}
             {filtered.map((f) => (
               <div key={f.id} className="author-request">
                 <button className="request-row" onClick={() => onSelect(f.id)}>
                   <span className="request-row-main">
-                    <span className="request-id">№{f.id} · {new Date(f.submitted_at || f.created_at).toLocaleDateString('ru')}</span>
+                    <span className="request-id">№ {f.id} · {new Date(f.submitted_at || f.created_at).toLocaleDateString('ru')}
+                      {f.type && ' · ' + typeLabel(f.type)}</span>
                     <span className="request-title">{f.title || 'Без названия'}</span>
                   </span>
-                  <span className="request-row-meta">
-                    <Status f={f} />
-                    <span>{f.first_disclosure_date || f.publication_date
-                      ? `Раскрытие ${f.first_disclosure_date || f.publication_date}`
-                      : 'Дата раскрытия не указана'}</span>
+                  <Status f={f} />
+                  <span className="queue-date">
+                    <span className="queue-date-label">Дата раскрытия · </span>
+                    {f.first_disclosure_date || f.publication_date
+                      ? new Date((f.first_disclosure_date || f.publication_date) + 'T00:00:00').toLocaleDateString('ru')
+                      : 'Не указана'}
                     {f.is_critical && !approved(f) && <span className="critical">Критический срок</span>}
                   </span>
+                  {!editable(f) && <span className="queue-open">Открыть <span aria-hidden="true">→</span></span>}
                 </button>
                 {editable(f) && <button className="back-button author-request-edit"
                   aria-label={`${editLabel(f)} №${f.id}`} onClick={() => onEdit(f.id)}>{editLabel(f)}</button>}
