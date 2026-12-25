@@ -24,7 +24,7 @@ from app.tables import (
     FormEvent, AuthorCertificate, CertificateAudit, AuthSession)
 from app.schemes import (
     UserRegister, TokenResponse, RefreshRequest, UserOut,
-    RoleUpdate, UserLogin, UserStatusUpdate, FormDraftCreate,
+    RoleUpdate, FieldCreate, UserLogin, UserStatusUpdate, FormDraftCreate,
     FormDraftUpdate, FormWithdrawal, FormSubmit, FormResponse, FormFileOut,
     ReturnRequest, AssignExperts, CoauthorOut, ReviewSave, ConclusionCreate,
     AuthorCertificateCreate, AuthorCertificateResponse, CertificateSignRequest,
@@ -215,6 +215,25 @@ def get_users(db: Session = Depends(get_db), user: User = Depends(require_role('
              "role": item.role.code if item.role else None, "status": item.status,
              "last_login": item.last_login}
             for item in db.query(User).order_by(User.full_name).all()]
+
+
+@app.get('/admin/fields', tags=['Admin'])
+def admin_fields(db: Session = Depends(get_db), admin: User = Depends(require_role('admin'))):
+    return [dict(id=f.id, name=f.name, is_active=f.is_active)
+            for f in db.query(Field).order_by(Field.name, Field.id).all()]
+
+
+@app.post('/admin/fields', tags=['Admin'], status_code=201)
+def create_field(data: FieldCreate, db: Session = Depends(get_db),
+                 admin: User = Depends(require_role('admin'))):
+    db.execute(text('SELECT pg_advisory_xact_lock(691734280520)'))
+    if db.query(Field.id).filter(func.lower(Field.name) == data.name.lower()).first():
+        raise HTTPException(409, 'Направление с таким названием уже существует')
+    field = Field(name=data.name, code='custom-' + uuid.uuid4().hex, is_active=True)
+    db.add(field)
+    db.commit()
+    db.refresh(field)
+    return dict(id=field.id, name=field.name, is_active=field.is_active)
 
 
 @app.patch("/admin/users/{user_id}/role", response_model=UserOut, tags=["Admin"], summary="Изменение роли пользователя (для администраторов)", responses={
