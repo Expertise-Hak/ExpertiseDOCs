@@ -96,6 +96,10 @@ restored_chairs=$(db_query_for "$restore_db" "SELECT count(*) FROM public.schema
 restored_commissions=$(db_query_for "$restore_db" "SELECT count(*) FROM public.schema_migrations
   WHERE filename = '06_form_commissions.sql' AND to_regclass('public.form_commissions') IS NOT NULL")
 [[ "$restored_commissions" == 1 ]] || { printf '%s\n' 'Restored backup is missing commission migration 06' >&2; exit 1; }
+restored_history=$(db_query_for "$restore_db" "SELECT count(*) FROM public.schema_migrations
+  WHERE filename IN ('07_author_details.sql', '08_submission_history.sql')
+    AND to_regclass('public.form_author_details') IS NOT NULL AND to_regclass('public.form_submissions') IS NOT NULL")
+[[ "$restored_history" == 2 ]] || { printf '%s\n' 'Restored backup is missing author data or history' >&2; exit 1; }
 api_url="http://$(compose port api 8000)"
 web_url="http://$(compose port frontend 80)"
 curl -fsS -o /dev/null "$api_url/openapi.json"

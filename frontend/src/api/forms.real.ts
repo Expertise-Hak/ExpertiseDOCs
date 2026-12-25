@@ -90,10 +90,10 @@ async function unsupported(): Promise<never> {
   throw Error('Операция пока доступна только в демонстрационном режиме');
 }
 
-export function patchDraft(id: number, data: FormDraft, keepField = false) {
+export function patchDraft(id: number, data: FormDraft, keepField = false, revision?: number) {
   const draft = wireDraft(data);
   // PATCH distinguishes a missing field (unchanged) from null (clear).
-  const body = JSON.stringify(keepField ? { ...draft, field: undefined } : draft);
+  const body = JSON.stringify({ ...draft, field: keepField ? undefined : draft.field, revision });
   return apiRequest<Form>(`/forms/${id}`, { method: 'PATCH', body }).then(withCertificates);
 }
 
@@ -113,10 +113,10 @@ export const formsApiReal: FormsApi = {
   getForm: (id) => currentForm(id).then(withCertificates),
   createForm: (data) =>
     apiRequest<Form>('/forms', { method: 'POST', body: JSON.stringify(wireDraft(data)) }).then(adaptForm),
-  updateForm: (id, data) => patchDraft(id, data),
+  updateForm: (id, data, revision) => patchDraft(id, data, false, revision),
   submitForm: (id, _revision, confirmed) =>
     apiRequest<Form>(`/forms/${id}/submit`, {
-      method: 'POST', body: JSON.stringify({ confirm_completeness: confirmed }),
+      method: 'POST', body: JSON.stringify({ confirm_completeness: confirmed, revision: _revision }),
     }).then(adaptForm),
   async uploadFile(id, file, type, _revision, certificateId) {
     if (type !== 'certificate_scan') return attachDocument(id, file, type);
@@ -162,8 +162,8 @@ async function currentForm(id: number) {
   return form;
 }
 
-function setAttachments(id: number, file_ids: number[]) {
-  return fileRequest<Form>('/forms/' + id, { method: 'PATCH', body: JSON.stringify({ file_ids }) }).then(adaptForm);
+function setAttachments(id: number, file_ids: number[], revision?: number) {
+  return fileRequest<Form>('/forms/' + id, { method: 'PATCH', body: JSON.stringify({ file_ids, revision }) }).then(adaptForm);
 }
 
 export async function attachDocument(id: number, file: File, type: DocumentKind, replaceId?: number) {
@@ -191,7 +191,7 @@ export async function attachDocument(id: number, file: File, type: DocumentKind,
       const ids = current.files.filter(x => x.id !== target).map(x => x.id);
       const updated = theses
         ? adaptForm(await fileRequest<Form>('/forms/' + id + '/files/' + stored.id, { method: 'POST' }))
-        : await setAttachments(id, [...ids, stored.id]);
+        : await setAttachments(id, [...ids, stored.id], current.revision);
       if (updated.id !== id || !linked(updated)) throw Error('Файл отсутствует в ответе сервера.');
       return refreshAfterChange(id, linked, updated);
     } catch (e) {
@@ -209,7 +209,7 @@ export async function detachFile(id: number, fileId: number) {
   if (!editable(form) || !form.files.some(f => f.id === fileId && ['material','abstract','research'].includes(f.type)))
     throw Error('Вложение недоступно для удаления. Обновите заявку.');
   const file_ids = form.files.filter(f => f.id !== fileId).map(f => f.id);
-  const updated = await setAttachments(id, file_ids);
+  const updated = await setAttachments(id, file_ids, form.revision);
   if (updated.id !== id || updated.files.some(f => f.id === fileId)) throw Error('Снятие вложения не подтверждено.');
   return refreshAfterChange(id, f => !f.files.some(x => x.id === fileId), updated);
 }

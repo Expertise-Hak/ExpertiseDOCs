@@ -85,10 +85,11 @@ class FormDraftCreate(BaseModel):
 
 
 class FormDraftUpdate(FormDraftCreate):
-    pass
+    revision: int | None = Field(default=None, gt=0, strict=True)
 
 
 class FormSubmit(BaseModel):
+    revision: int | None = Field(default=None, gt=0, strict=True)
     confirm_completeness: bool = True
 
 
@@ -112,6 +113,9 @@ class FormEventOut(BaseModel):
 
 
 class FormResponse(BaseModel):
+    revision: int | None = None
+    version: int = 0
+    versions: list[dict] = Field(default_factory=list)
     student: bool | None = None
     contact: str | None = None
     supervisor: str | None = None

@@ -115,7 +115,7 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
   const keepField = !!data.field && !selectedField && data.field === form?.field_name;
   async function save() {
     const saved = !form ? await createForm(data)
-      : keepField && !USE_MOCK ? await patchDraft(form.id, data, true)
+      : keepField && !USE_MOCK ? await patchDraft(form.id, data, true, form.revision)
       : await updateForm(form.id, data, form.revision);
     applyResponse(saved);
     setData(draftOf(saved));

@@ -194,6 +194,12 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
     checked(client.post(certificate + "/scan", files=scan, headers=author))
     resubmitted = checked(client.post(path + "/submit", json={}, headers=author))
     assert resubmitted["status"] == "submitted"
+    versions = checked(client.get(path, headers=author))["versions"]
+    assert [(v["version"], v["data"]["publication_place"], v["certificate_version"]) for v in versions] == [
+        (1, "Журнал", 1), (2, "Другой журнал", 2)]
+    assert versions[0]["files"][0]["id"] == upload["id"]
+    assert not db.scalar(text("SELECT has_table_privilege(current_user, 'form_submissions', 'UPDATE')"))
+    assert not checked(client.get(office_path, headers=office))["versions"]
     assert resubmitted["history"][-1]["action"] == "resubmitted"
     assert any(event["action"] == "returned" and event["comment"] == reason
                for event in resubmitted["history"])
@@ -384,7 +390,9 @@ def test_private_author_fields_round_trip_and_partial_updates(client, account):
     path = f"/forms/{created['id']}"
     assert client.get(path, headers=other).status_code == 404
     assert client.patch(path, json={"student": False}, headers=author).status_code == 422
-    checked(client.patch(path, json={"title": "Article"}, headers=author))
+    checked(client.patch(path, json={"title": "Article", "revision": created["revision"]}, headers=author))
+    assert client.patch(path, json={"title": "Stale", "revision": created["revision"]}, headers=author).status_code == 409
+    assert client.post(path + "/submit", json={"revision": created["revision"]}, headers=author).status_code == 409
     saved = checked(client.get(path, headers=author))
     assert all(saved[key] == value for key, value in private.items())
     assert saved["coauthors"][0]["student"] is True

@@ -379,6 +379,8 @@ def serialize_form(db: Session, form: Form, include_history: bool = True, *, aut
             for item in db.query(FormEvent).filter(FormEvent.form_id == form.id).order_by(FormEvent.created_at.asc(), FormEvent.id.asc()).all()
         ]
     return {
+        "revision": max((event["id"] for event in history), default=None),
+        "version": sum(event["action"] in ("submitted", "resubmitted") for event in history),
         "id": form.id,
         "author_id": form.author_id,
         "author_name": form.author.full_name if form.author else "",
@@ -666,10 +668,15 @@ def my_forms(
 
 @app.get('/forms/{form_id}', response_model=FormResponse, tags=['Author'], summary='Получить свою заявку')
 def get_my_form(form_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
-    form = load_form_query(db).filter(Form.id == form_id, Form.author_id == user.id).first()
+    form = load_form_query(db).filter(Form.id == form_id, Form.author_id == user.id).with_for_update(read=True, of=Form).first()
     if form is None:
         raise HTTPException(404, "Заявка не найдена")
-    return serialize_form(db, form, author_details=True)
+    card = serialize_form(db, form, author_details=True)
+    card["versions"] = [dict(row) for row in db.execute(text("""
+        SELECT version, submitted_at, certificate_version, data, files
+        FROM form_submissions WHERE form_id = :fid ORDER BY version
+    """), {"fid": form_id}).mappings()]
+    return card
 
 
 @app.get('/forms/{form_id}/history', tags=['Author'], summary='История заявки и комментарии')
@@ -695,6 +702,8 @@ def update_form(form_id: int, data: FormDraftUpdate, db: Session = Depends(get_d
     form = db.query(Form).filter(Form.id == form_id, Form.author_id == user.id).with_for_update(of=Form).first()
     if form is None:
         raise HTTPException(404, "Заявка не найдена")
+    if data.revision is not None and latest_event_id(db, form_id) != data.revision:
+        raise HTTPException(409, "Заявка изменилась в другой вкладке. Откройте её заново")
     if form.status not in (FormStatus.DRAFT, FormStatus.REJECTED):
         raise HTTPException(409, "Редактировать можно только черновик или возвращенную заявку")
     old_status = form.status
@@ -715,6 +724,8 @@ def submit_form(form_id: int, data: FormSubmit, db: Session = Depends(get_db), u
     form = load_form_query(db).filter(Form.id == form_id, Form.author_id == user.id).with_for_update(of=Form).first()
     if form is None:
         raise HTTPException(404, "Заявка не найдена")
+    if data.revision is not None and latest_event_id(db, form_id) != data.revision:
+        raise HTTPException(409, "Заявка изменилась в другой вкладке. Откройте её заново")
     if form.status not in (FormStatus.DRAFT, FormStatus.REJECTED):
         raise HTTPException(409, "Заявка уже отправлена или находится в работе")
 
@@ -777,6 +788,19 @@ def submit_form(form_id: int, data: FormSubmit, db: Session = Depends(get_db), u
     form.updated_at = now
     action = "resubmitted" if old_status == FormStatus.REJECTED else "submitted"
     record_form_event(db, form, user.id, action, old_status, FormStatus.SUBMITTED)
+    db.flush()
+    card = serialize_form(db, form, author_details=True)
+    snapshot = {key: card[key] for key in (
+        "type", "title", "language", "field_name", "publication_place", "publication_date",
+        "first_disclosure_date", "editor", "print_sheets", "coauthors", "author_organization",
+        "student", "contact", "supervisor", "russian_title"
+    )}
+    snapshot["field"] = snapshot.pop("field_name")
+    db.execute(text("""
+        INSERT INTO form_submissions(form_id, version, submitted_at, certificate_version, data, files)
+        VALUES (:fid, :version, :submitted, :certificate, CAST(:data AS jsonb), CAST(:files AS jsonb))
+    """), dict(fid=form.id, version=card["version"], submitted=now, certificate=latest_certificate.version,
+               data=json.dumps(snapshot, default=str), files=json.dumps(card["files"])))
     try:
         db.commit()
     except Exception:
