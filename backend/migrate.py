@@ -94,6 +94,11 @@ def migrate():
                     "ON TABLE public.schema_migrations FROM {}"
                 ).format(sql.Identifier(api_user)))
 
+                cursor.execute(sql.SQL(
+                    "REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER "
+                    "ON TABLE public.chair_authority_events FROM {}"
+                ).format(sql.Identifier(api_user)))
+
 
 if __name__ == "__main__":
     migrate()

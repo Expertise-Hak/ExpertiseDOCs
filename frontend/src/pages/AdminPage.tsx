@@ -1,3 +1,5 @@
+import { ChairAuthority } from './ChairAuthority';
+import { USE_MOCK } from '../api/client';
 import { DateField } from './DateField';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { adminApi } from '../api/admin';
@@ -151,6 +153,10 @@ function Journal({data,download}:{data:AdminView;download:(f:Filters,format:'csv
 }
 
 export default function AdminPage() {
+  return USE_MOCK ? <DemoAdmin /> : <ChairAuthority />;
+}
+
+function DemoAdmin() {
   const [section,select] = useState<Section>('Пользователи');
   const [data,set] = useState<AdminView>();
   const [command,edit] = useState<Change>();

@@ -313,3 +313,27 @@ def test_commission_limits_are_independent_and_fail_closed(monkeypatch):
         with pytest.raises(HTTPException) as error:
             commission_limits("А")
         assert error.value.status_code == 503
+
+
+def test_chair_authority_requires_admin_and_is_revoked_on_block(client, db, account):
+    uid, _, _, expert = account("expert")
+    _, _, _, admin = account("admin")
+    _, _, _, secretary = account("IECC_secretary")
+    url = f"/admin/chairs/{uid}"
+    grant = {"revision": 0, "enabled": True}
+    assert client.put(url, json=grant, headers=admin).status_code == 409
+    db.add(Expert(user_id=uid, full_name="Эксперт", work_position="Эксперт", subdivision="Отдел"))
+    db.commit()
+    for actor in (secretary, expert):
+        assert client.get("/admin/chairs", headers=actor).status_code == 403
+        assert client.put(url, json=grant, headers=actor).status_code == 403
+    assert checked(client.put(url, json=grant, headers=admin))["enabled"]
+    assert client.put(url, json=grant, headers=admin).status_code == 409
+    def state():
+        return next(x for x in checked(client.get("/admin/chairs", headers=admin)) if x["id"] == uid)
+    assert state()["enabled"]
+    for status in ("blocked", "active"):
+        checked(client.patch(f"/admin/users/{uid}/status", json={"status": status}, headers=admin))
+    assert not state()["enabled"]
+    assert not db.scalar(text("SELECT has_table_privilege(current_user, 'chair_authority_events', 'DELETE')"))
+    assert not db.scalar(text("SELECT has_table_privilege(current_user, 'chair_authority_events', 'UPDATE')"))

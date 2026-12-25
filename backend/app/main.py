@@ -10,7 +10,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi import APIRouter, FastAPI, Depends, HTTPException, status, UploadFile, File, Query
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import or_, func
+from sqlalchemy import or_, func, text
 from app.database import get_db
 from app.files import router as s3_files_router
 from app.upload_limits import MIB, UploadLimitRoute, max_upload_size_mib, validate_file_size
@@ -27,7 +27,7 @@ from app.schemes import (
     FormDraftUpdate, FormSubmit, FormResponse, FormFileOut,
     ReturnRequest, AssignExperts, CoauthorOut, ReviewSave, ConclusionCreate,
     AuthorCertificateCreate, AuthorCertificateResponse, CertificateSignRequest,
-    CertificateCheckRequest, IntakeCheck, SecretaryCard, RouteSelection)
+    CertificateCheckRequest, IntakeCheck, SecretaryCard, RouteSelection, ChairChange)
 from app.auth import (
     hash_password, verify_password, start_session, session_tokens, read_session_token,
     get_current_user, require_role, security)
@@ -158,6 +158,53 @@ def get_me(current_user: User = Depends(get_current_user)):
     return UserOut(id=current_user.id, full_name=current_user.full_name, email=current_user.email, role=current_user.role.code)
 
 
+def chair_state(db: Session, user_id: int):
+    row = db.execute(text("""
+        SELECT id, enabled FROM chair_authority_events
+        WHERE user_id = :uid ORDER BY id DESC LIMIT 1
+    """), {"uid": user_id}).first()
+    return (row.id, row.enabled) if row else (0, False)
+
+
+def change_chair(db: Session, user_id: int, actor: int, enabled: bool):
+    db.execute(text("""
+        INSERT INTO chair_authority_events (user_id, actor_id, enabled)
+        VALUES (:uid, :actor, :enabled)
+    """), {"uid": user_id, "actor": actor, "enabled": enabled})
+
+
+@app.get("/admin/chairs", tags=["Admin"])
+def list_chairs(db: Session = Depends(get_db), admin: User = Depends(require_role("admin"))):
+    return db.execute(text("""
+        SELECT u.id, u.full_name, e.subdivision, COALESCE(c.id, 0) AS revision,
+               COALESCE(c.enabled, false) AS enabled
+        FROM users u JOIN roles r ON r.id = u.role_id
+        JOIN experts e ON e.user_id = u.id
+        LEFT JOIN LATERAL (
+            SELECT id, enabled FROM chair_authority_events
+            WHERE user_id = u.id ORDER BY id DESC LIMIT 1
+        ) c ON true
+        WHERE r.code = 'expert' AND u.status = 'active'
+        ORDER BY u.full_name, u.id
+    """)).mappings().all()
+
+
+@app.put("/admin/chairs/{user_id}", tags=["Admin"])
+def set_chair(user_id: int, data: ChairChange, db: Session = Depends(get_db),
+              admin: User = Depends(require_role("admin"))):
+    target = db.query(User).filter_by(id=user_id).with_for_update().first()
+    if (not target or target.status != UserStatus.ACTIVE or not target.role
+            or target.role.code != "expert" or not db.query(Expert.id).filter_by(user_id=user_id).first()):
+        raise HTTPException(409, "Нужен действующий профиль эксперта")
+    revision, enabled = chair_state(db, user_id)
+    if revision != data.revision:
+        raise HTTPException(409, "Полномочия изменились. Обновите список")
+    if data.enabled != enabled:
+        change_chair(db, user_id, admin.id, data.enabled)
+        db.commit()
+    return {"id": user_id, "enabled": data.enabled}
+
+
 @app.get('/admin/users', tags=['Admin'], summary='Список пользователей')
 def get_users(db: Session = Depends(get_db), user: User = Depends(require_role('admin'))):
     return [{"id": item.id, "full_name": item.full_name, "role": item.role, "status": item.status}
@@ -176,7 +223,7 @@ def get_users(db: Session = Depends(get_db), user: User = Depends(require_role('
         }
     })
 def update_user_role(user_id: int, data: RoleUpdate, db: Session = Depends(get_db), admin: User = Depends(require_role("admin"))):
-    user = db.query(User).filter(User.id == user_id).first()
+    user = db.query(User).filter(User.id == user_id).with_for_update().first()
     if not user:
         raise HTTPException(status_code=404, detail="Пользователь не найден")
 
@@ -184,6 +231,8 @@ def update_user_role(user_id: int, data: RoleUpdate, db: Session = Depends(get_d
     if not role:
         raise HTTPException(status_code=400, detail="Указанная роль не существует")
 
+    if role.code != "expert" and chair_state(db, user_id)[1]:
+        change_chair(db, user_id, admin.id, False)
     user.role_id = role.id
     db.commit()
     db.refresh(user)
@@ -201,7 +250,7 @@ def update_user_role(user_id: int, data: RoleUpdate, db: Session = Depends(get_d
         }
     })
 def update_user_status(user_id: int, data: UserStatusUpdate, db: Session = Depends(get_db), admin: User = Depends(require_role("admin"))):
-    user = db.query(User).filter(User.id == user_id).first()
+    user = db.query(User).filter(User.id == user_id).with_for_update().first()
     if not user:
         raise HTTPException(status_code=404, detail="Пользователь не найден")
 
@@ -209,6 +258,8 @@ def update_user_status(user_id: int, data: UserStatusUpdate, db: Session = Depen
         new_status = UserStatus(data.status)
     except ValueError:
         raise HTTPException(status_code=400, detail="Некорректный статус")
+    if new_status != UserStatus.ACTIVE and chair_state(db, user_id)[1]:
+        change_chair(db, user_id, admin.id, False)
     user.status = new_status
     db.commit()
     db.refresh(user)

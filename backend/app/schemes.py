@@ -230,3 +230,8 @@ class SecretaryCard(FormResponse):
     version: int
     certificate: AuthorCertificateResponse | None
     inspections: list[dict]
+
+
+class ChairChange(BaseModel):
+    enabled: StrictBool
+    revision: int = Field(ge=0, strict=True)

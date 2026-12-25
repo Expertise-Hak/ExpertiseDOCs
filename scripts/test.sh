@@ -88,6 +88,11 @@ compose exec -T db sh -ec \
   sh "$restore_db" < "$backup"
 restored_sessions=$(db_query_for "$restore_db" "SELECT count(*) FROM public.schema_migrations WHERE filename = '04_auth_sessions.sql'")
 [[ "$restored_sessions" == 1 ]] || { printf '%s\n' 'Restored backup is missing migration 04' >&2; exit 1; }
+restored_chairs=$(db_query_for "$restore_db" "SELECT count(*) FROM public.schema_migrations
+  WHERE filename = '05_chair_authority.sql'
+    AND to_regclass('public.chair_authority_events') IS NOT NULL
+    AND to_regclass('public.ix_chair_authority_latest') IS NOT NULL")
+[[ "$restored_chairs" == 1 ]] || { printf '%s\n' 'Restored backup is missing chair authority migration 05' >&2; exit 1; }
 api_url="http://$(compose port api 8000)"
 web_url="http://$(compose port frontend 80)"
 curl -fsS -o /dev/null "$api_url/openapi.json"
