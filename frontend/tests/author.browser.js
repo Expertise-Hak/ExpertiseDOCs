@@ -117,9 +117,9 @@ export async function testAuthor() {
     window.fetch = async (path, init) => {
       if (path === '/forms' && init.method === 'POST') {
         payload = JSON.parse(init.body);
-        return Response.json({ ...payload, id: 33 });
+        return Response.json({ ...payload, id: 33, status:'draft', files:[] }, {status:201});
       }
-      if (path === '/forms/33') return Response.json({ ...payload, id: 33 });
+      if (path === '/forms/33') return Response.json({ ...payload, id: 33, status:'draft', files:[] });
       if (path === '/forms/33/certificate' && init.method === 'POST') {
         payload = { ...payload, ...JSON.parse(init.body) };
         return Response.json({});

@@ -35,7 +35,7 @@ export function LoginPage() {
         <header className="login-header">
           <h1>Экспертиза-Сириус</h1>
         </header>
-        {signup ? <RegisterPage onRegistered={registered} /> : <LoginForm created={created} />}
+        {signup ? <RegisterPage onManualLogin={registered} /> : <LoginForm created={created} />}
         <footer className="login-footer">
           <p>Научно-технологический университет «Сириус»</p>
         </footer>
@@ -100,7 +100,7 @@ function LoginForm({ created }: { created: string }) {
   return (
     <form noValidate className="login-card" onSubmit={handleSubmit}>
       <h2>Вход в систему</h2>
-      {created ? <p role="status">Регистрация прошла успешно. Введите пароль, чтобы войти.</p> :
+      {created ? <p role="status">Аккаунт создан. Не удалось войти автоматически. Введите пароль для входа.</p> :
         <p className="card-hint">{USE_MOCK ? 'Демо-режим. Используйте только вымышленные данные.' : 'Введите почту и пароль от своей учётной записи.'}</p>}
 
       {USE_MOCK && <button className="save-draft-button" type="button" disabled={loading}

@@ -182,7 +182,8 @@ export async function testSecretary() {
   const savedFetch = window.fetch;
   try {
     window.fetch = async path => path === '/secretary/forms'
-      ? Response.json([{status:'draft'},{status:'submitted'}]) : Response.json({detail:'Отказ'}, {status:403});
+      ? Response.json([{id:1,status:'draft',files:[],coauthors:[]},{id:2,status:'submitted',files:[],coauthors:[]}])
+      : Response.json({detail:'Отказ'}, {status:403});
     check((await secretaryReal.list()).length === 1, 'real DTO draft exclusion');
     await deny(()=>secretaryReal.get(77), /Отказ/);
     await deny(()=>secretaryReal.execute(id,1,{kind:'accept',inspection}), /Нет полного контракта/);

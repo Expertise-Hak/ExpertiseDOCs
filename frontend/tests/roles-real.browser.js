@@ -1,0 +1,105 @@
+// Real adapters with synthetic HTTP responses only, on a fresh isolated Vite origin.
+import { getToken, USE_MOCK } from '../src/api/client';
+
+export async function testRolesReal() {
+  if (USE_MOCK || getToken()) throw Error('Start signed out in Real mode');
+  const original = window.fetch;
+  const ask = window.confirm;
+  const one = selector => document.querySelector(selector);
+  const contains = text => document.body.innerText.includes(text);
+  const button = text => [...document.querySelectorAll('button')].find(e => e.textContent.trim() === text);
+  async function until(fn, label) {
+    for (let i=0; i<100; i++) {
+      await new Promise(resolve => setTimeout(resolve, 35));
+      if (fn()) return;
+    }
+    throw Error('Timeout: ' + label);
+  }
+  function fill(selector, value) {
+    const el = one(selector);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, value);
+    el.dispatchEvent(new Event('input',{bubbles:true}));
+  }
+  let role, submitted = false, returned = false, writes = 0, denied = 0;
+  const form = { id: 8, type: 'theses', status: 'submitted', title: 'Пробный материал', coauthors: [], files: [],
+    language: 'ru', print_sheets: '2', author_name: 'Тестовый Автор', field_name: 'Физика' };
+  window.confirm = () => true;
+  window.fetch = async (path, init) => {
+    if (path === '/login') return Response.json({access_token:'access-'+role,refresh_token:'fixture',token_type:'bearer'});
+    if (init.headers.get('Authorization') !== 'Bearer access-'+role) throw Error('Unexpected authorization');
+    if (path === '/me') return Response.json({id:1,full_name:'Тест',email:'qa@example.org',role});
+    if (role === 'IECC_secretary') {
+      if (path === '/secretary/forms') return Response.json([form, {...form,id:9,status:'awaiting_approvement'}]);
+      if (path.endsWith('/returns')) return Response.json([]);
+      if (path.endsWith('/8')) return Response.json(form);
+      if (path.endsWith('/9')) return Response.json({...form,id:9,status:'awaiting_approvement'});
+      if (path.endsWith('/return') && JSON.parse(init.body).reason === 'Исправьте материал') {
+        returned = true;
+        return Response.json({...form,status:'rejected'});
+      }
+      if (path.endsWith('/conclusion')) return Response.json({id:1,form_id:9,version:2,status:'draft'});
+    }
+    if (role === 'expert') {
+      if (path === '/expert/assignments') return Response.json(submitted ? [] : [{assignment_id:4}]);
+      if (path.endsWith('/4')) return Response.json({assignment_id:4, form:{...form,status:'under_review'}});
+      if (path.endsWith('/review-options')) return Response.json([{id:88,code:'А',label:'Серверный критерий'}]);
+      if (path.endsWith('/review') && JSON.parse(init.body).option_ids[0] === 88) {
+        writes++;
+        submitted = JSON.parse(init.body).submit;
+        return Response.json({id:1,assignment_id:4,status:submitted?'submitted':'draft'});
+      }
+    }
+    denied++;
+    return Response.json({detail:'Отказ'}, {status:403});
+  };
+  async function login(as) {
+    role = as;
+    await until(()=>one('.login-card'),'login');
+    fill('#email','qa@example.org');
+    fill('#password','test-input');
+    one('form').requestSubmit();
+  }
+  try {
+    await login('IECC_secretary');
+    await until(()=>one('.request-row'),'registry');
+    fill('input[type=search]','нет такого названия');
+    await until(()=>!one('.request-row'),'filter');
+    fill('input[type=search]','8');
+    await until(()=>one('.request-row'),'search');
+    one('.request-row').click();
+    await until(()=>one('textarea'),'return');
+    if (button('Принять заявку')) throw Error('acceptance without inspection');
+    fill('textarea','Исправьте материал');
+    await until(()=>!button('Вернуть на доработку').disabled,'reason');
+    button('Вернуть на доработку').click();
+    await until(()=>returned && contains('возвращена автору'),'returned');
+    fill('input[type=search]','9');
+    await until(()=>one('.request-row'),'draft card');
+    one('.request-row').click();
+    await until(()=>button('Создать черновик'),'draft action');
+    fill('textarea','Текст');
+    await until(()=>!button('Создать черновик').disabled,'content');
+    button('Создать черновик').click();
+    await until(()=>contains('Сохранён черновик версии 2'),'draft confirmation');
+    one('.logout-button').click();
+    await login('expert');
+    await until(()=>one('.request-row'),'assignment');
+    one('.request-row').click();
+    await until(()=>contains('Серверный критерий'),'options');
+    if (!button('Отправить мнение').disabled || one('#chair-title')) throw Error('unexpected expert action');
+    one('.sec-check input').click();
+    await until(()=>!button('Сохранить черновик').disabled,'draft enabled');
+    button('Сохранить черновик').click();
+    await until(()=>contains('Черновик сохранён'),'draft saved');
+    button('Отправить мнение').click();
+    await until(()=>contains('Мнение отправлено') && contains('Нет действующих назначений'),'completed');
+    if (writes !== 2) throw Error('duplicate writes');
+    one('.logout-button').click();
+    await login('admin');
+    await until(()=>contains('Сервер не предоставляет список пользователей'),'admin blocker');
+    if (one('table') || denied) throw Error('Unexpected fallback or endpoint');
+    one('.logout-button').click();
+    await until(()=>one('.login-card'),'logout');
+    return 'Secretary return and draft, expert save and submit, admin limitation';
+  } finally { window.fetch = original; window.confirm = ask; }
+}
