@@ -2,16 +2,18 @@ import { DateField } from './DateField';
 import { dateError, emailError } from '../api/validation';
 import { useFieldError, useFieldGroup } from './useFieldError';
 import { useEffect, useState } from 'react';
-import { listFields, createForm, updateForm, submitForm, uploadFile, getAuthorCard } from '../api/forms';
+import { formsApi, createForm, updateForm, submitForm, uploadFile, getAuthorCard } from '../api/forms';
 import { AFFILIATION_EN, allStudents, authorIssues, detailsError, disclosureError, earliestDisclosure, draftOf, editable, initials, materialTypes,
   packageError, submissionError, workingDays, currentCertificate } from '../api/authorRules';
 import { USE_MOCK } from '../api/client';
-import { detachFile } from '../api/forms.real';
+import { detachFile, patchDraft } from '../api/forms.real';
 import { useAuth } from '../auth/AuthContext';
 import { CertificatePanel } from './AuthorCertificatePage';
 import type { WizardData, Coauthor, Field, Form, FormReturn } from '../types';
 
 const STEPS = ['Данные', 'Файлы и справка', 'Проверка', 'Отправка'];
+
+type Directions = { status: 'loading' | 'error' } | { status: 'ready'; items: Field[] };
 
 interface Props {
   formId: number | null;
@@ -25,7 +27,8 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
   const [step, setStep] = useState(0);
   const [data, setData] = useState<WizardData>(draftOf());
   const [form, setForm] = useState<Form>();
-  const [fields, setFields] = useState<Field[]>([]);
+  const [directions, setDirections] = useState<Directions>({ status: 'loading' });
+  const [fieldAttempt, setFieldAttempt] = useState(0);
   const [returns, setReturns] = useState<FormReturn[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -36,13 +39,25 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
 
   useEffect(() => {
     let active = true;
+    setDirections({ status: 'loading' });
+    formsApi.listFields().then(items => {
+      if (!Array.isArray(items)) throw Error('Некорректный ответ справочника');
+      if (active) setDirections({ status: 'ready', items });
+    }).catch(() => {
+      if (active) setDirections({ status: 'error' });
+    });
+    return () => { active = false; };
+  }, [fieldAttempt]);
+
+  useEffect(() => {
+    let active = true;
     setLoading(true);
     setError('');
-    Promise.all([listFields(), formId ? getAuthorCard(formId) : undefined])
-      .then(([options, item]) => {
+    const card = formId ? getAuthorCard(formId) : Promise.resolve(undefined);
+    card
+      .then(item => {
         if (!active) return;
         if (item && !editable(item)) throw Error('Эту заявку уже нельзя редактировать');
-        setFields(options);
         setForm(item);
         setReturns(item?.returns ?? []);
         setData(item ? draftOf(item) : { ...draftOf(), student: USE_MOCK && user?.email === 'student@example.com' });
@@ -81,15 +96,20 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
     setForm({ ...item, student: data.student, supervisor: data.supervisor, contact: data.contact,
       russian_title: data.russian_title, coauthors: data.coauthors });
   }
+  const fields = directions.status === 'ready' ? directions.items : [];
+  const selectedField = fields.some(f => f.name === data.field) ? data.field : '';
+  const keepField = !!data.field && !selectedField && data.field === form?.field_name;
   async function save() {
-    const saved = form ? await updateForm(form.id, data, form.revision) : await createForm(data);
+    const saved = !form ? await createForm(data)
+      : keepField && !USE_MOCK ? await patchDraft(form.id, data, true)
+      : await updateForm(form.id, data, form.revision);
     applyResponse(saved);
     if (USE_MOCK) setData(draftOf(saved));
     onSaved(saved.id);
     return saved;
   }
   const required = authorIssues(data);
-  if (data.field && !fields.some(f => f.name === data.field)) required.field = 'Выберите действующее направление';
+  if (data.field && !selectedField) required.field = 'Выберите действующее направление';
   const inputs = useFieldGroup(required);
   const min = earliestDisclosure();
   const tooSoon = 'До первого раскрытия должно оставаться не менее 15 рабочих дней';
@@ -146,8 +166,8 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
     </div>;
   }
   if (loading) return <div className="loader">Загрузка заявки…</div>;
-  if (!fields.length || (formId && !form)) return <main className="wizard-page">
-    <p role="alert">{error || 'Нет доступных направлений'}</p>
+  if (formId && !form) return <main className="wizard-page">
+    <p role="alert">{error || 'Не удалось загрузить заявку'}</p>
     <button className="back-button" onClick={() => setRetry(retry + 1)}>Повторить</button>
     <button className="back-button" onClick={onCancel}>К списку</button>
   </main>;
@@ -204,9 +224,10 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
         </label>}
         <div className="author-grid">
           <label className="form-row">Направление *
-            <select required {...inputs.props('field')} value={data.field} onChange={e => set('field', e.target.value)}>
-              <option value="">Выберите…</option>
-              {fields.map(f => <option key={f.id}>{f.name}</option>)}
+            <select name="field" required {...inputs.props('field')} value={selectedField} disabled={directions.status !== 'ready'}
+              onChange={e => set('field', e.target.value)}>
+              <option value="">Выберите</option>
+              {fields.map(f => <option key={f.id} value={f.name}>{f.name}</option>)}
             </select>
             {inputs.hint('field')}
           </label>
@@ -215,6 +236,16 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
             {inputs.hint('print_sheets')}
           </label>
         </div>
+        {directions.status === 'loading' && <small className="hint-text" role="status">Загрузка направлений…</small>}
+        {directions.status !== 'loading' && !fields.length && <div className="request-actions">
+          {directions.status === 'error'
+            ? <small role="alert" className="field-error">Не удалось загрузить направления. Можно продолжить заполнение и сохранить черновик.</small>
+            : <small className="hint-text">Доступных направлений пока нет. Можно сохранить черновик и выбрать направление позже.</small>}
+          <button type="button" className="back-button" onClick={() => setFieldAttempt(n => n + 1)}>
+            {directions.status === 'error' ? 'Повторить загрузку' : 'Обновить направления'}
+          </button>
+        </div>}
+        {keepField && <small className="hint-text">В черновике сохранено направление «{data.field}». Для продолжения выберите доступное направление.</small>}
         <label className="form-row">Место публикации *
           <input required {...inputs.props('publication_place')} maxLength={500} value={data.publication_place} onChange={e => set('publication_place', e.target.value)} placeholder="Журнал, конференция, город" />
           {inputs.hint('publication_place')}
