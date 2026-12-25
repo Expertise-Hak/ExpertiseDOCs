@@ -7,7 +7,7 @@ import pytest
 from docx import Document
 from sqlalchemy import select, text
 
-from app.tables import Expert, Field, Form, ReviewOption
+from app.tables import Expert, Field, Form, FormStatus, ReviewOption
 
 
 def checked(response, status=200):
@@ -62,11 +62,23 @@ def test_material_upload_rejects_invalid_files(client, account, tmp_path, filena
     assert not list(tmp_path.iterdir())
 
 
+def test_word_package_requires_nonempty_document(client, account):
+    _, _, _, author = account()
+    package = BytesIO()
+    with ZipFile(package, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+        archive.writestr("word/document.xml", "")
+    result = client.post("/files?type=material", files={"file": ("article.docx", package.getvalue())},
+                         headers=author)
+    assert result.status_code == 422
+
+
 def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
     _, _, _, author = account()
     _, _, _, other = account()
     _, _, _, office = account("IECC_secretary")
-    expert_user, _, _, reviewer = account("expert")
+    _, _, _, admin = account("admin")
+    expert_user, _, _, reviewer = account("expert", full_name="Тестовый эксперт")
     _, _, _, unassigned = account("expert")
     field = Field(code="test-field", name="Тестовое направление")
     option = ReviewOption(code="test-clear", label="Тестовое мнение")
@@ -95,6 +107,11 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
     path = f"/forms/{draft['id']}"
     office_path = "/secretary" + path
     assert client.post(office_path + "/accept", headers=office).status_code == 409
+    assert checked(client.get("/secretary/forms", headers=office)) == []
+    assert client.get(office_path, headers=office).status_code == 404
+    assert client.get(file_url, headers=office).status_code == 403
+    assert client.post(office_path + "/assign", json={"expert_ids": [expert.id]}, headers=office).status_code == 409
+    assert client.post(office_path + "/conclusion", json={"content": "Черновик ЭЗ"}, headers=office).status_code == 409
     cert = checked(client.post(path + "/certificate", json=dict(title=title, material_type="article",
                                  print_sheets=1), headers=author), 201)
     assert client.get(f"/files/{cert['pdf_file_id']}", headers=author).content.startswith(b"%PDF-")
@@ -110,31 +127,77 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
     assert client.post(path + "/submit", json={"confirm_completeness": False}, headers=author).status_code == 422
     assert checked(client.post(path + "/submit", json={}, headers=author))["status"] == "submitted"
     assert client.post(path + "/submit", json={}, headers=author).status_code == 409
+    assert [f["id"] for f in checked(client.get("/secretary/forms", headers=office))] == [draft["id"]]
+    certificate_file = f"/files/{cert['pdf_file_id']}"
+    for submitted_file in (file_url, certificate_file):
+        secretary_file = client.get(submitted_file, headers=office)
+        assert secretary_file.status_code == 200
+        assert secretary_file.headers["cache-control"] == "no-store"
+        assert client.get(submitted_file, headers=admin).status_code == 403
     assert client.patch(path, json={"title": "Изменение"}, headers=author).status_code == 409
     reason = "Нужно уточнить место публикации"
     assert checked(client.post(office_path + "/return", json={"reason": reason}, headers=office))["status"] == "rejected"
     assert checked(client.get(path + "/returns", headers=author))[0]["reason"] == reason
+    assert client.get(office_path + "/returns", headers=office).status_code == 404
+    assert client.get(file_url, headers=office).status_code == 403
     checked(client.patch(path, json={"publication_place": "Другой журнал"}, headers=author))
     assert checked(client.post(path + "/submit", json={}, headers=author))["status"] == "submitted"
     assert checked(client.post(office_path + "/accept", headers=office))["status"] == "accepted"
     assert client.post(office_path + "/assign", json={"expert_ids": [0]}, headers=office).status_code == 422
     assert checked(client.post(office_path + "/assign", json={"expert_ids": [expert.id]},
                                headers=office))["assigned_expert_ids"] == [expert.id]
+    repeated = checked(client.post(office_path + "/assign", json={"expert_ids": [expert.id]}, headers=office))
+    assert repeated["assigned_expert_ids"] == [expert.id]
     rows = checked(client.get("/expert/assignments", headers=reviewer))
     assert len(rows) == 1 and rows[0]["form_id"] == draft["id"]
     task = f"/expert/assignments/{rows[0]['assignment_id']}"
     assert client.get(task, headers=unassigned).status_code == 404
     assert client.get(file_url, headers=unassigned).status_code == 403
-    downloaded = client.get(file_url, headers=reviewer)
-    assert downloaded.status_code == 200 and downloaded.content == material
+    assert client.get(file_url, headers=reviewer).status_code == 403
+    preview = client.get(file_url, params={"preview": True}, headers=reviewer)
+    assert preview.status_code == 200 and preview.content == material
+    assert preview.headers["content-disposition"].startswith("inline;")
+    assert preview.headers["cache-control"] == "no-store"
     assert client.put(task + "/review", json={"option_ids": [0], "submit": True}, headers=reviewer).status_code == 422
     opinion = dict(option_ids=[option.id], reason="Проверено")
     assert checked(client.put(task + "/review", json=opinion, headers=reviewer))["status"] == "draft"
     assert checked(client.put(task + "/review", json=dict(opinion, submit=True),
                               headers=reviewer))["status"] == "submitted"
     assert client.put(task + "/review", json=opinion, headers=reviewer).status_code == 404
-    assert client.get(file_url, headers=reviewer).status_code == 403
+    assert client.get(file_url, params={"preview": True}, headers=reviewer).status_code == 403
     assert checked(client.get(path, headers=author))["status"] == "awaiting_approvement"
     for version in (1, 2):
         result = checked(client.post(office_path + "/conclusion", json={"content": "Черновик ЭЗ"}, headers=office))
         assert result["version"] == version and result["status"] == "draft"
+
+
+def test_coauthors_remain_scoped_to_the_current_form(client, account):
+    _, _, _, author = account()
+    person = {"full_name": "Вымышленный соавтор", "organization": "Учебная организация"}
+    first = checked(client.post("/forms", json={"coauthors": [person]}, headers=author), 201)
+    second = checked(client.post("/forms", json={"coauthors": [person]}, headers=author), 201)
+    first_person = first["coauthors"][0]
+    assert first_person["id"] != second["coauthors"][0]["id"]
+    updated = checked(client.patch(f"/forms/{first['id']}", json={"coauthors": [first_person]}, headers=author))
+    assert updated["coauthors"] == [first_person]
+    assert checked(client.get(f"/forms/{second['id']}", headers=author))["coauthors"] == second["coauthors"]
+
+
+def test_assignment_rejects_a_conflicted_committee_member(client, db, account):
+    author_id, _, _, _ = account()
+    _, _, _, office = account("IECC_secretary")
+    expert_user, _, _, _ = account("expert", full_name="Вымышленный редактор")
+    field = Field(code="conflict-case", name="Проверка состава")
+    form = Form(author_id=author_id, title="Проверка состава", editor="  Вымышленный   РЕДАКТОР  ",
+                type="article", publication_place="Учебный журнал", publication_date=date.today(),
+                field=field, status=FormStatus.ACCEPTED)
+    expert = Expert(user_id=expert_user, full_name="Вымышленный редактор",
+                    work_position="Эксперт", subdivision="Отдел")
+    db.add_all([form, expert])
+    db.commit()
+
+    response = client.post(f"/secretary/forms/{form.id}/assign", headers=office, json={"expert_ids": [expert.id]})
+    assert response.status_code == 409
+    db.refresh(form)
+    assert form.status == FormStatus.ACCEPTED
+    assert not form.assignments

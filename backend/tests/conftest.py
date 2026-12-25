@@ -44,9 +44,9 @@ def client(connection, tmp_path, monkeypatch):
 
 @pytest.fixture
 def account(client, db):
-    def create(role="author"):
+    def create(role="author", *, full_name="Тестовый пользователь"):
         credentials = dict(email=f"user-{uuid4().hex}@example.com", password=uuid4().hex)
-        response = client.post("/register", json=dict(full_name="Тестовый пользователь", **credentials))
+        response = client.post("/register", json=dict(full_name=full_name, **credentials))
         assert response.status_code == 201, response.text
         user = response.json()
         if role != "author":

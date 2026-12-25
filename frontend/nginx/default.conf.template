@@ -18,7 +18,7 @@ server {
         return 200 "ok\n";
     }
 
-    location ~ ^/(login|register|refresh|me|fields|secretary|expert|admin|forms|files|docs|redoc|openapi\.json)(/|$) {
+    location ~ ^/(login|register|refresh|logout|me|fields|secretary|expert|admin|forms|files|docs|redoc|openapi\.json)(/|$) {
         set $backend ${BACKEND_UPSTREAM};
         proxy_pass $backend;
         proxy_http_version 1.1;
@@ -40,6 +40,8 @@ server {
 
     location / {
         add_header Cache-Control "no-cache";
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'" always;
+        add_header X-Content-Type-Options "nosniff" always;
         try_files $uri $uri/ /index.html;
     }
 }

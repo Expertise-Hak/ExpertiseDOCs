@@ -3,9 +3,11 @@ from pathlib import Path
 from decimal import Decimal
 from time import perf_counter
 import hashlib, json, os, uuid, zipfile
-import jwt
-from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File, Query
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.security import HTTPAuthorizationCredentials
+from fastapi.exception_handlers import request_validation_exception_handler
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import or_, func
 from app.database import get_db
@@ -15,7 +17,7 @@ from app.tables import (
     FileType, FormReturn, Expert, ExpertStatus, FormAssignment,
     ReturnReason, AssignmentStatus, ReviewOption, ExpertReview, 
     ExpertReviewOption, ReviewStatus, FinalConclusion, ConclusionStatus,
-    FormEvent, AuthorCertificate, CertificateAudit)
+    FormEvent, AuthorCertificate, CertificateAudit, AuthSession)
 from app.schemes import (
     UserRegister, TokenResponse, RefreshRequest, UserOut, 
     RoleUpdate, UserLogin, UserStatusUpdate, FormDraftCreate, 
@@ -24,15 +26,25 @@ from app.schemes import (
     AuthorCertificateCreate, AuthorCertificateResponse, CertificateSignRequest,
     CertificateCheckRequest)
 from app.auth import (
-    hash_password, verify_password, create_tokens,
-    get_current_user, require_role, SECRET_KEY, ALGORITHM)
-from app.dependencies.permissions import get_owned_form, get_expert_assignment
+    hash_password, verify_password, start_session, session_tokens, read_session_token,
+    get_current_user, require_role, security)
+from app.dependencies.permissions import get_owned_form, get_expert_assignment, get_secretary_form, secretary_visible_forms
 from app.certificate_service import (
     MATERIAL_LABELS, normalize_material_type, build_certificate_docx,
     build_certificate_pdf,
 )
 
 app = FastAPI(title="Auth Service", description="REST API сервис авторизации с JWT (Access/Refresh)", version="1.0.0")
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path not in {"/register", "/login", "/refresh"}:
+        return await request_validation_exception_handler(request, exc)
+    return JSONResponse(status_code=422, content={"detail": [
+        {"loc": error["loc"], "msg": error["msg"], "type": error["type"]}
+        for error in exc.errors()
+    ]}, headers={"Cache-Control": "no-store"})
+
+
 STORAGE_DIR = Path(os.getenv('STORAGE_DIR', '/app/storage'))
 STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 MAX_FILE_SIZE = 30 * 1024 * 1024
@@ -77,7 +89,7 @@ def register(data: UserRegister, db: Session = Depends(get_db)):
             "description": "Доступ запрещен"
         }
     })
-def login(data: UserLogin, db: Session = Depends(get_db)):
+def login(data: UserLogin, response: Response, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.email == data.email).first()
     if not user or not verify_password(data.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Неверная информация")
@@ -86,9 +98,12 @@ def login(data: UserLogin, db: Session = Depends(get_db)):
     if not user.role:
         raise HTTPException(status_code=403, detail="NO_ROLE")
 
-    user.last_login = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc)
+    user.last_login = now
+    tokens = start_session(db, user, now)
     db.commit()
-    return create_tokens(user.id, user.role.code)
+    response.headers["Cache-Control"] = "no-store"
+    return tokens
 
 
 @app.post("/refresh", response_model=TokenResponse, tags=["Auth"], summary="Обновление Access-токена", responses={
@@ -102,23 +117,37 @@ def login(data: UserLogin, db: Session = Depends(get_db)):
             "description": "Доступ запрещен"
         }
     })
-def refresh_token(data: RefreshRequest, db: Session = Depends(get_db)):
-    try:
-        payload = jwt.decode(data.refresh_token, SECRET_KEY, algorithms=[ALGORITHM])
-        if payload.get("type") != "refresh":
-            raise HTTPException(status_code=401, detail="Требуется refresh-токен")
-        user_id = int(payload.get("sub"))
-    except (jwt.PyJWTError, ValueError):
-        raise HTTPException(status_code=401, detail="Недействительный refresh-токен")
+def refresh_token(data: RefreshRequest, response: Response, db: Session = Depends(get_db)):
+    payload, user_id = read_session_token(data.refresh_token, "refresh")
+    session = db.query(AuthSession).filter(
+        AuthSession.id == payload["sid"], AuthSession.user_id == user_id
+    ).with_for_update().first()
+    now = datetime.now(timezone.utc)
+    if session is None or session.expires_at <= now or session.refresh_id != payload.get("jti"):
+        raise HTTPException(401, "Токен обновления истёк или уже использован")
 
-    user = db.query(User).filter(User.id == user_id).first()
-    if not user:
-        raise HTTPException(status_code=401, detail="Пользователь не найден")
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(401, "Пользователь не найден")
     if user.status == UserStatus.BLOCKED:
-        raise HTTPException(status_code=403, detail="Аккаунт заблокирован")
+        raise HTTPException(403, "Аккаунт заблокирован")
     if not user.role:
-        raise HTTPException(status_code=403, detail="NO_ROLE")
-    return create_tokens(user.id, user.role.code)
+        raise HTTPException(403, "NO_ROLE")
+    session.refresh_id = str(uuid.uuid4())
+    tokens = session_tokens(user, session, now)
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return tokens
+
+
+@app.post("/logout", status_code=204, tags=["Auth"])
+def logout(credentials: HTTPAuthorizationCredentials = Depends(security), db: Session = Depends(get_db)):
+    payload, user_id = read_session_token(credentials.credentials, "access")
+    db.query(AuthSession).filter(
+        AuthSession.id == payload["sid"], AuthSession.user_id == user_id
+    ).delete()
+    db.commit()
+    return Response(status_code=204)
 
 
 @app.get("/me", response_model=UserOut, tags=["Users"], summary="Профиль текущего пользователя")
@@ -348,11 +377,20 @@ def apply_form_data(db: Session, form: Form, data: FormDraftCreate, partial: boo
         coauthor_ids: list[int] = []
         for item in data.coauthors:
             if item.id is not None:
-                coauthor = db.query(Coauthor).filter(Coauthor.id == item.id).first()
+                if item.id not in (form.coauthors_id or []):
+                    raise HTTPException(422, "Соавтор не найден в этой заявке")
+                coauthor = db.get(Coauthor, item.id)
                 if coauthor is None:
                     raise HTTPException(422, "Соавтор не найден")
             else:
-                coauthor = (db.query(Coauthor).filter(Coauthor.full_name == item.full_name, Coauthor.organization == item.organization, Coauthor.work_position == item.work_position).first())
+                # Reuse matching entries within this draft only. Existing shared
+                # rows remain readable through their current forms and immutable.
+                known_ids = (form.coauthors_id or []) + coauthor_ids
+                coauthor = (db.query(Coauthor).filter(
+                    Coauthor.id.in_(known_ids), Coauthor.full_name == item.full_name,
+                    Coauthor.organization == item.organization,
+                    Coauthor.work_position == item.work_position,
+                ).first() if known_ids else None)
                 if coauthor is None:
                     coauthor = Coauthor(full_name=item.full_name, organization=item.organization, work_position=item.work_position)
                     db.add(coauthor)
@@ -402,8 +440,19 @@ def validate_file_content(filename: str, file_type: FileType, content: bytes) ->
         try:
             from io import BytesIO
             with zipfile.ZipFile(BytesIO(content)) as archive:
-                names = set(archive.namelist())
-                valid = "[Content_Types].xml" in names and "word/document.xml" in names
+                entries = archive.infolist()
+                names = {entry.filename for entry in entries}
+                required = {"[Content_Types].xml", "word/document.xml"}
+                expansion_limit = 3 * MAX_FILE_SIZE
+                valid = (
+                    required <= names
+                    and len(names) == len(entries) <= 4096
+                    and sum(entry.file_size for entry in entries) <= expansion_limit
+                    and all(not entry.flag_bits & 1 and not entry.filename.startswith(("/", "\\"))
+                            and ".." not in entry.filename.replace("\\", "/").split("/")
+                            for entry in entries)
+                    and all(0 < archive.getinfo(name).file_size <= MAX_FILE_SIZE for name in required)
+                )
         except (zipfile.BadZipFile, OSError):
             valid = False
     elif suffix == ".doc":
@@ -556,7 +605,9 @@ def my_form_history(form_id: int, db: Session = Depends(get_db), user: User = De
 
 @app.patch('/forms/{form_id}', response_model=FormResponse, tags=['Author'], summary='Изменить черновик или возвращенную заявку')
 def update_form(form_id: int, data: FormDraftUpdate, db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
-    form = get_owned_form(db, form_id, user.id)
+    form = db.query(Form).filter(Form.id == form_id, Form.author_id == user.id).with_for_update(of=Form).first()
+    if form is None:
+        raise HTTPException(404, "Заявка не найдена")
     if form.status not in (FormStatus.DRAFT, FormStatus.REJECTED):
         raise HTTPException(409, "Редактировать можно только черновик или возвращенную заявку")
     old_status = form.status
@@ -575,7 +626,7 @@ def update_form(form_id: int, data: FormDraftUpdate, db: Session = Depends(get_d
 
 @app.post('/forms/{form_id}/submit', response_model=FormResponse, tags=['Author'], summary='Отправить заявку секретарю')
 def submit_form(form_id: int, data: FormSubmit, db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
-    form = load_form_query(db).filter(Form.id == form_id, Form.author_id == user.id).first()
+    form = load_form_query(db).filter(Form.id == form_id, Form.author_id == user.id).with_for_update(of=Form).first()
     if form is None:
         raise HTTPException(404, "Заявка не найдена")
     if form.status not in (FormStatus.DRAFT, FormStatus.REJECTED):
@@ -684,23 +735,46 @@ def attach_approved_theses(form_id: int, file_id: int, db: Session = Depends(get
 
 
 @app.get('/files/{file_id}', tags=['Files'], summary='Скачать файл заявки или авторскую справку')
-def download_file(file_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    stored_file = db.query(StoredFile).filter(StoredFile.id == file_id).first()
+def download_file(file_id: int, preview: bool = False, db: Session = Depends(get_db),
+                  user: User = Depends(get_current_user)):
+    stored_file = db.get(StoredFile, file_id)
     if stored_file is None:
         raise HTTPException(404, "Файл не найден")
-    allowed = stored_file.uploaded_by == user.id or user.role.code in ("IECC_secretary", "admin",)
-    if not allowed and user.role.code == "expert":
-        expert_id = (db.query(Expert.id).filter(Expert.user_id == user.id).scalar_subquery())
-        allowed = (db.query(FormAssignment.id).join(Form, Form.id == FormAssignment.form_id).filter(FormAssignment.expert_id == expert_id, FormAssignment.status == AssignmentStatus.ACTIVE, Form.files_id.contains([file_id])).first() is not None)
-        if not allowed:
-            allowed = db.query(AuthorCertificate.id).join(FormAssignment, FormAssignment.form_id == AuthorCertificate.form_id).filter(
-                or_(AuthorCertificate.pdf_file_id == file_id, AuthorCertificate.docx_file_id == file_id, AuthorCertificate.scan_file_id == file_id,),
-                FormAssignment.expert_id == expert_id, FormAssignment.status == AssignmentStatus.ACTIVE,).first() is not None
+
+    linked_forms = db.query(Form.id).filter(Form.author_id == stored_file.uploaded_by).filter(or_(
+        Form.files_id.contains([file_id]),
+        db.query(AuthorCertificate.id).filter(
+            AuthorCertificate.form_id == Form.id,
+            or_(AuthorCertificate.pdf_file_id == file_id, AuthorCertificate.docx_file_id == file_id,
+                AuthorCertificate.scan_file_id == file_id),
+        ).exists(),
+    ))
+    role = user.role.code
+    allowed = False
+    if role == "author":
+        allowed = stored_file.uploaded_by == user.id
+    elif role == "IECC_secretary":
+        allowed = secretary_visible_forms(linked_forms).first() is not None
+    elif role == "expert" and preview:
+        allowed = linked_forms.join(FormAssignment, FormAssignment.form_id == Form.id).join(
+            Expert, Expert.id == FormAssignment.expert_id
+        ).filter(
+            Form.status == FormStatus.UNDER_REVIEW,
+            Expert.user_id == user.id,
+            FormAssignment.status == AssignmentStatus.ACTIVE,
+        ).first() is not None
     if not allowed:
         raise HTTPException(403, "Нет доступа к файлу")
     if not stored_file.storage_path or not Path(stored_file.storage_path).is_file():
         raise HTTPException(404, "Файл отсутствует в хранилище")
-    return FileResponse(stored_file.storage_path, filename=stored_file.name)
+    return FileResponse(
+        stored_file.storage_path,
+        filename=stored_file.name,
+        content_disposition_type="inline" if role == "expert" else "attachment",
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        # The client renders the preview from an authenticated Blob.
+        media_type="application/octet-stream" if role == "expert" else None,
+    )
 
 
 @app.get('/forms/{form_id}/returns', tags=['Author'], summary='Причины возврата заявок')
@@ -858,6 +932,7 @@ async def upload_author_certificate_scan(form_id: int, certificate_id: int, file
 
 @app.post('/secretary/forms/{form_id}/certificate/{certificate_id}/check', response_model=AuthorCertificateResponse, tags=['Secretary'], summary='Зафиксировать ручную сверку оригинала, названия и подписей')
 def check_author_certificate(form_id: int, certificate_id: int, data: CertificateCheckRequest, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary')),):
+    form = get_secretary_form(db, form_id)
     certificate = db.query(AuthorCertificate).filter(AuthorCertificate.id == certificate_id, AuthorCertificate.form_id == form_id,).first()
     if certificate is None:
         raise HTTPException(404, "Авторская справка не найдена")
@@ -876,9 +951,8 @@ def check_author_certificate(form_id: int, certificate_id: int, data: Certificat
         event="manual_check",
         details=json.dumps(details, ensure_ascii=False),
     ))
-    form = db.query(Form).filter(Form.id == form_id).first()
-    if form:
-        record_form_event(db, form, user.id, "certificate_checked", form.status, form.status, data.comment or "Выполнена ручная сверка оригинала, названия и подписей",)
+    record_form_event(db, form, user.id, "certificate_checked", form.status, form.status,
+                      data.comment or "Выполнена ручная сверка оригинала, названия и подписей")
     db.commit()
     db.refresh(certificate)
     return serialize_certificate(db, certificate)
@@ -886,11 +960,11 @@ def check_author_certificate(form_id: int, certificate_id: int, data: Certificat
 
 @app.get('/secretary/forms', response_model=list[FormResponse], tags=['Secretary'], summary='Реестр заявок секретаря')
 def secretary_forms(status_filter: FormStatus | None = Query(default=None, alias='status'), critical_only: bool = False, search: str | None = None, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
-    query = load_form_query(db)
+    query = secretary_visible_forms(load_form_query(db))
     if status_filter is not None:
         query = query.filter(Form.status == status_filter)
     today = date.today()
-    candidates = query.filter(Form.status.notin_([FormStatus.DRAFT, FormStatus.REJECTED])).all()
+    candidates = query.all()
     for item in candidates:
         target_date = item.first_disclosure_date or item.publication_date
         days_left = working_days_between(today, target_date) if target_date else 0
@@ -911,15 +985,12 @@ def secretary_forms(status_filter: FormStatus | None = Query(default=None, alias
 
 @app.get('/secretary/forms/{form_id}', response_model=FormResponse, tags=['Secretary'], summary='Карточка заявки секретаря')
 def secretary_form_detail(form_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
-    form = load_form_query(db).filter(Form.id == form_id).first()
-    if not form: 
-        raise HTTPException(404, 'Заявка не найдена')
-    return serialize_form(db, form)
+    return serialize_form(db, get_secretary_form(db, form_id))
 
 
 @app.post('/secretary/forms/{form_id}/accept', response_model=FormResponse, tags=['Secretary'], summary='Принять заявку в работу')
 def accept_form(form_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
-    form = load_form_query(db).filter(Form.id == form_id).first()
+    form = load_form_query(db).filter(Form.id == form_id).with_for_update(of=Form).first()
     if form is None: 
         raise HTTPException(404, 'Заявка не найдена')
     if form.status != FormStatus.SUBMITTED:
@@ -934,7 +1005,7 @@ def accept_form(form_id: int, db: Session = Depends(get_db), user: User = Depend
 
 @app.post('/secretary/forms/{form_id}/return', response_model=FormResponse, tags=['Secretary'], summary='Вернуть заявку автору с причиной')
 def return_form(form_id: int, data: ReturnRequest, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
-    form = load_form_query(db).filter(Form.id == form_id).first()
+    form = load_form_query(db).filter(Form.id == form_id).with_for_update(of=Form).first()
     if form is None:
         raise HTTPException(404, "Заявка не найдена")
     if form.status not in (FormStatus.SUBMITTED, FormStatus.VALUES_CHECK, FormStatus.ACCEPTED):
@@ -960,19 +1031,42 @@ def return_form(form_id: int, data: ReturnRequest, db: Session = Depends(get_db)
 
 @app.post('/secretary/forms/{form_id}/assign', tags=['Secretary'], summary='Назначить экспертов')
 def assign_experts(form_id: int, data: AssignExperts, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
-    form = db.query(Form).filter(Form.id == form_id).first()
+    form = db.query(Form).filter(Form.id == form_id).with_for_update(of=Form).first()
     if form is None:
         raise HTTPException(404, "Заявка не найдена")
     expert_ids = list(dict.fromkeys(data.expert_ids))
+    if form.status == FormStatus.UNDER_REVIEW:
+        active_ids = {
+            row.expert_id for row in db.query(FormAssignment.expert_id).filter(
+                FormAssignment.form_id == form_id, FormAssignment.status == AssignmentStatus.ACTIVE
+            )
+        }
+        if active_ids == set(expert_ids):
+            return {"form_id": form_id, "assigned_expert_ids": expert_ids}
+        raise HTTPException(409, "Изменение состава требует отдельного решения")
+    if form.status != FormStatus.ACCEPTED:
+        raise HTTPException(409, "Экспертизу можно начать только после приёма заявки")
     experts = db.query(Expert).filter(Expert.id.in_(expert_ids)).all()
     if len(experts) != len(expert_ids):
         raise HTTPException(422, "Один или несколько экспертов не найдены")
-    if any(item.status != ExpertStatus.AVAILABLE for item in experts):
-        raise HTTPException(409, "Назначать можно только доступных экспертов")
+    if any(item.status != ExpertStatus.AVAILABLE or item.user is None
+           or item.user.status != UserStatus.ACTIVE or item.user.role is None
+           or item.user.role.code != "expert" for item in experts):
+        raise HTTPException(409, "Назначать можно только доступных экспертов с активной учётной записью")
+
+    def normalized_name(value):
+        return " ".join((value or "").casefold().split())
+
+    coauthors = db.query(Coauthor).filter(Coauthor.id.in_(form.coauthors_id or [])).all()
+    excluded_names = {normalized_name(form.author.full_name), normalized_name(form.editor)}
+    excluded_names.update(normalized_name(coauthor.full_name) for coauthor in coauthors)
+    excluded_names.discard("")
+    if any(item.user_id == form.author_id or normalized_name(item.full_name) in excluded_names
+           or normalized_name(item.user.full_name) in excluded_names for item in experts):
+        raise HTTPException(409, "Нельзя назначить автора, соавтора или редактора")
+
     for expert in experts:
-        active_assignment = (db.query(FormAssignment).filter(FormAssignment.form_id == form_id, FormAssignment.expert_id == expert.id, FormAssignment.status == AssignmentStatus.ACTIVE).first())
-        if active_assignment is None:
-            db.add(FormAssignment(form_id=form_id, expert_id=expert.id, assigned_by=user.id,))
+        db.add(FormAssignment(form_id=form_id, expert_id=expert.id, assigned_by=user.id))
     old_status = form.status
     form.status = FormStatus.UNDER_REVIEW
     form.updated_at = datetime.now(timezone.utc)
@@ -998,6 +1092,13 @@ def expert_assignment_detail(assignment_id: int, db: Session = Depends(get_db), 
 @app.put('/expert/assignments/{assignment_id}/review', tags=['Expert'], summary='Сохранить или отправить экспертное мнение')
 def save_review(assignment_id: int, data: ReviewSave, db: Session = Depends(get_db), user: User = Depends(require_role('expert'))):
     assignment = get_expert_assignment(db, user.id, assignment_id)
+    # Serialize review submissions and the final stage transition per form.
+    form = db.query(Form).filter(Form.id == assignment.form_id).with_for_update(of=Form).first()
+    if form is None or form.status != FormStatus.UNDER_REVIEW:
+        raise HTTPException(409, "Заявка не находится на экспертизе")
+    db.refresh(assignment)
+    if assignment.status != AssignmentStatus.ACTIVE:
+        raise HTTPException(404, "Назначенная заявка не найдена")
     review = assignment.review
     if review is None:
         review = ExpertReview(assignment_id=assignment.id)
@@ -1021,12 +1122,10 @@ def save_review(assignment_id: int, data: ReviewSave, db: Session = Depends(get_
         db.flush()
         pending_assignments = db.query(FormAssignment.id).filter(FormAssignment.form_id == assignment.form_id,FormAssignment.status == AssignmentStatus.ACTIVE,).count()
         if pending_assignments == 0:
-            form = db.query(Form).filter(Form.id == assignment.form_id).first()
-            if form and form.status == FormStatus.UNDER_REVIEW:
-                old_status = form.status
-                form.status = FormStatus.AWAITING_APPROVEMENT
-                form.updated_at = datetime.now(timezone.utc)
-                record_form_event(db, form, user.id, "external_reviews_completed",old_status, FormStatus.AWAITING_APPROVEMENT,)
+            form.status = FormStatus.AWAITING_APPROVEMENT
+            form.updated_at = datetime.now(timezone.utc)
+            record_form_event(db, form, user.id, "external_reviews_completed",
+                              FormStatus.UNDER_REVIEW, FormStatus.AWAITING_APPROVEMENT)
     db.commit()
     return {"id": review.id, "assignment_id": assignment.id, "option_ids": option_ids, "reason": review.reason, "status": review.status.value}
 
@@ -1037,10 +1136,25 @@ def review_options(db: Session = Depends(get_db), user: User = Depends(require_r
 
 @app.post('/secretary/forms/{form_id}/conclusion', tags=['Secretary'], summary='Сформировать итоговое заключение')
 def create_conclusion(form_id: int, data: ConclusionCreate, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
-    if db.query(Form.id).filter(Form.id == form_id).first() is None:
+    form = db.query(Form).filter(Form.id == form_id).with_for_update(of=Form).first()
+    if form is None:
         raise HTTPException(404, "Заявка не найдена")
-    version = db.query(FinalConclusion).filter(FinalConclusion.form_id == form_id).count() + 1
-    conclusion = FinalConclusion(form_id=form_id, version=version, prepared_by=user.id, content=data.content, status=ConclusionStatus.DRAFT.value,)
+    if form.status != FormStatus.AWAITING_APPROVEMENT:
+        raise HTTPException(409, "Черновик ЭЗ доступен после завершения экспертизы")
+    assignments = db.query(FormAssignment).options(joinedload(FormAssignment.review)).filter(
+        FormAssignment.form_id == form_id,
+        FormAssignment.status.in_((AssignmentStatus.ACTIVE, AssignmentStatus.COMPLETED)),
+    ).all()
+    if not assignments or any(
+        item.status != AssignmentStatus.COMPLETED or item.review is None
+        or item.review.status != ReviewStatus.SUBMITTED for item in assignments
+    ):
+        raise HTTPException(409, "Нужны завершённые мнения назначенных экспертов")
+    version = (db.query(func.max(FinalConclusion.version)).filter(
+        FinalConclusion.form_id == form_id
+    ).scalar() or 0) + 1
+    conclusion = FinalConclusion(form_id=form_id, version=version, prepared_by=user.id,
+                                 content=data.content, status=ConclusionStatus.DRAFT.value)
     db.add(conclusion)
     db.commit()
     db.refresh(conclusion)
@@ -1048,7 +1162,6 @@ def create_conclusion(form_id: int, data: ConclusionCreate, db: Session = Depend
 
 @app.get('/secretary/forms/{form_id}/returns', tags=['Secretary'], summary='История возвратов заявки')
 def form_returns(form_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
-    if db.query(Form.id).filter(Form.id == form_id).first() is None:
-        raise HTTPException(404, "Заявка не найдена")
+    get_secretary_form(db, form_id)
     rows = (db.query(FormReturn).filter(FormReturn.form_id == form_id).order_by(FormReturn.created_at.desc()).all())
     return [{"id": item.id, "reason": item.reason, "reason_id": item.reason_id, "created_at": item.created_at, "secretary_id": item.secretary_id} for item in rows]

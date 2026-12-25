@@ -24,7 +24,7 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-auth_db}
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
       STORAGE_DIR: /app/storage
-      FORWARDED_ALLOW_IPS: "*"
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
     volumes:
       - uploads:/app/storage
     depends_on:

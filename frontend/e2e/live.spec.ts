@@ -8,7 +8,9 @@ test('registration, denied login, author login and persistent draft through Ngin
   expect(registration.status()).toBe(201);
   expect(await registration.json()).toMatchObject({ email, role: 'author' });
 
-  await page.goto('/');
+  const document = await page.goto('/');
+  expect(document?.headers()['content-security-policy']).toContain("script-src 'self'");
+  expect(document?.headers()['content-security-policy']).toContain("frame-src 'self' blob:");
   await page.locator('#email').fill(email);
   await page.locator('#password').fill('incorrect-password');
   const denied = page.waitForResponse(response => new URL(response.url()).pathname === '/login');
@@ -33,4 +35,47 @@ test('registration, denied login, author login and persistent draft through Ngin
   await page.reload();
   await page.getByRole('button', { name: new RegExp(title) }).click();
   await expect(page.getByRole('heading', { name: new RegExp(title) })).toBeVisible();
+
+  await page.route('**/logout', route => route.fulfill({ status: 503 }));
+  const logoutButton = page.getByRole('button', { name: 'Выйти', exact: true });
+  await logoutButton.click();
+  await expect(page.getByRole('alert')).toContainText('Не удалось завершить сессию');
+  await expect(logoutButton).toBeEnabled();
+  expect((await request.get('/me', { headers: { Authorization: `Bearer ${access_token}` } })).status()).toBe(200);
+  await page.unroute('**/logout');
+
+  const loggedOut = page.waitForResponse(response => new URL(response.url()).pathname === '/logout');
+  await page.getByRole('button', { name: 'Выйти', exact: true }).click();
+  expect((await loggedOut).status()).toBe(204);
+  await expect(page.getByRole('button', { name: 'Войти', exact: true })).toBeVisible();
+  expect((await request.get('/me', { headers: { Authorization: `Bearer ${access_token}` } })).status()).toBe(401);
+});
+
+
+test('concurrent renewal rotates once and a concurrent logout revokes the session', async ({ request }) => {
+  const email = `author-${randomUUID()}@example.com`;
+  const password = randomUUID();
+  expect((await request.post('/register', {
+    data: { email, password, full_name: 'Тестовый автор' },
+  })).status()).toBe(201);
+  const login = await request.post('/login', { data: { email, password } });
+  expect(login.status()).toBe(200);
+  const { access_token, refresh_token } = await login.json();
+  const results = await Promise.all([
+    request.post('/refresh', { data: { refresh_token } }),
+    request.post('/refresh', { data: { refresh_token } }),
+  ]);
+  expect(results.map(response => response.status()).sort()).toEqual([200, 401]);
+  const renewed = await (results[0].ok() ? results[0] : results[1]).json();
+  const priorHeaders = { Authorization: `Bearer ${access_token}` };
+  const [logout, lastRenewal] = await Promise.all([
+    request.post('/logout', { headers: priorHeaders }),
+    request.post('/refresh', { data: { refresh_token: renewed.refresh_token } }),
+  ]);
+  expect(logout.status()).toBe(204);
+  expect([200, 401]).toContain(lastRenewal.status());
+  const lastSession = lastRenewal.ok() ? await lastRenewal.json() : renewed;
+  expect((await request.get('/me', {
+    headers: { Authorization: `Bearer ${lastSession.access_token}` },
+  })).status()).toBe(401);
 });

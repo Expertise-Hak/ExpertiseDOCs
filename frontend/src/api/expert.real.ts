@@ -44,7 +44,7 @@ export const expertReal: ExpertApi = {
   async preview(id, fileId) {
     const card = await expertReal.get(id);
     if (!card.documents.some(d => d.id === fileId)) throw new ApiError(403, 'FORBIDDEN', 'Нет доступа к документу');
-    return apiRequest<Blob>('/files/' + fileId, { headers: { Accept: 'application/octet-stream' } });
+    return apiRequest<Blob>('/files/' + fileId + '?preview=true', { headers: { Accept: 'application/octet-stream' } });
   },
   async approve() {
     throw Error('Нет серверного контракта проверки полномочий и утверждения версии ЭЗ');

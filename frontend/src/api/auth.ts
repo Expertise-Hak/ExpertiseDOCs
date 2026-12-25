@@ -78,5 +78,9 @@ export async function fetchMe(): Promise<User> {
 }
 
 export async function logout(): Promise<void> {
+  const token = getToken();
+  if (!USE_MOCK && token) {
+    await apiRequest<void>('/logout', { method: 'POST', signal: AbortSignal.timeout(10_000) });
+  }
   setToken(null);
 }
