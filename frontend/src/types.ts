@@ -107,6 +107,11 @@ export interface Form {
   publication_date: string | null;
   field_id: number | null;
   field_name: string | null;
+  selection?: {
+    minimum: number;
+    quorum: number;
+    candidates: { id: number; name: string; chair: boolean; substitute: boolean }[];
+  };
   active_fields?: Field[];
   event_id?: number;
   coauthors: Coauthor[];
