@@ -144,11 +144,17 @@ printf '%s\t%s\n' "$release" "$backup" > "$work/attempt"
 mv "$work/attempt" "$state/attempt"
 printf 'Обновление API и frontend. При сбое см. %s/attempt\n' "$state"
 compose run --rm --no-deps migrate
+awk '{print $2}' "$work/target" > "$work/expected"
+db_query 'SELECT filename FROM public.schema_migrations ORDER BY filename COLLATE "C"' > "$work/applied-after-migrate"
+if ! cmp -s "$work/expected" "$work/applied-after-migrate"; then
+  printf 'Migration service did not bring PostgreSQL to the target ledger:\n' >&2
+  diff -u "$work/expected" "$work/applied-after-migrate" >&2 || true
+  fail "Миграционный сервис не применил весь ожидаемый набор миграций; API/frontend не обновлялись"
+fi
 compose up -d --no-deps --no-build --pull never --wait --wait-timeout 120 api frontend
 compose exec -T nginx nginx -s reload
 https_probe /
 https_probe /openapi.json
-awk '{print $2}' "$work/target" > "$work/expected"
 db_query 'SELECT filename FROM public.schema_migrations ORDER BY filename COLLATE "C"' > "$work/actual"
 if ! cmp -s "$work/expected" "$work/actual"; then
   printf 'Журнал БД после запуска отличается от миграций целевого образа:\n' >&2

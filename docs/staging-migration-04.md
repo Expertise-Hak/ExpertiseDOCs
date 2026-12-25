@@ -7,6 +7,91 @@
 Пользователям старого
 выпуска потребуется новый вход.
 
+## Исправление deploy `b2a33cb`
+
+По фактической read-only диагностике staging после двух попыток:
+
+- API уже работает из образа `...:b2a33cb`, но ledger содержит только `01_init.sql`, `02_init.sql`, `03_init.sql`;
+- `public.auth_sessions` и `public.ix_auth_sessions_user_expiry` отсутствуют;
+- в журнале systemd между сообщением «Обновление API и frontend» и пересозданием API/frontend не видно запуска контейнера `migrate`.
+
+Причина — установленный root-owned `scripts/deploy.sh` не соответствует
+релизу: он заменил контейнеры после удаления мигратора из API entrypoint, но
+не выполнил новый одноразовый сервис `migrate`. Проверка deployment script
+правильно остановила релиз, сохранив миграционный ledger. Повторные попытки
+сохранили данные и создали новые backup-файлы. Ручное изменение ledger или
+запуск SQL вручную не нужны.
+
+Перед повтором релиза администратор должен установить из проверенной ревизии
+новые `/usr/local/sbin/expertisedocs-staging-deploy`,
+`/etc/expertisedocs/staging/scripts/deploy.sh`, `docker-compose.yaml` и
+`docker-compose.deploy.yaml`. Root wrapper теперь прекращает запуск заранее,
+если доверенный deploy script не содержит вызов migration service или доверенный
+Compose не объявляет сервис `migrate`. Обновлённый deploy script запускает
+миграцию и сверяет полный ledger **до** обновления API/frontend; если мигратор
+не завершит 04, контейнеры приложения не будут заменены.
+
+Не заменяйте `.env`, `compose-project`, `.deploy`, тома PostgreSQL/uploads,
+сертификаты и Nginx-конфигурацию. Сохраните прежний wrapper, deploy script и
+Compose-файлы в закрытой root-only копии. Установку выполнять, только когда
+другой staging deployment не работает:
+
+```bash
+src=/root/ExpertiseDOCs
+trusted=/etc/expertisedocs/staging
+sha=b2a33cb0c26663575c75eae84dc59d6ddc2f3997
+set -euo pipefail
+umask 077
+
+if systemctl list-units --state=active --type=service --no-legend \
+    'expertisedocs-staging-*.service' | grep -q .; then
+  echo 'Есть активный staging deployment; дождитесь его завершения.' >&2
+  exit 1
+fi
+
+# Убедитесь, что src указывает на проверенный fix-коммит с новыми файлами.
+git -C "$src" rev-parse HEAD
+backup_dir=$(mktemp -d /root/expertisedocs-staging-trusted.XXXXXXXX)
+cp -a "$trusted/scripts/deploy.sh" "$trusted/docker-compose.yaml" \
+  "$trusted/docker-compose.deploy.yaml" "$backup_dir/"
+cp -a /usr/local/sbin/expertisedocs-staging-deploy "$backup_dir/"
+chmod 0700 "$backup_dir"
+
+install -o root -g root -m 0750 "$src/ops/staging/staging-deploy" \
+  /usr/local/sbin/expertisedocs-staging-deploy.new
+mv /usr/local/sbin/expertisedocs-staging-deploy.new \
+  /usr/local/sbin/expertisedocs-staging-deploy
+install -o root -g root -m 0700 "$src/scripts/deploy.sh" \
+  "$trusted/scripts/deploy.sh.new"
+mv "$trusted/scripts/deploy.sh.new" "$trusted/scripts/deploy.sh"
+for file in docker-compose.yaml docker-compose.deploy.yaml; do
+  install -o root -g root -m 0600 "$src/$file" "$trusted/$file.new"
+  mv "$trusted/$file.new" "$trusted/$file"
+done
+
+grep -F 'compose run --rm --no-deps migrate' "$trusted/scripts/deploy.sh"
+RELEASE_SHA="$sha" docker compose -f "$trusted/docker-compose.yaml" \
+  -f "$trusted/docker-compose.deploy.yaml" --profile web config --services
+```
+
+В выводе Compose должны присутствовать `db`, `migrate`, `api`, `frontend`,
+`nginx` и `certbot`. Сохраните путь `$backup_dir` для восстановления доверенных
+файлов при необходимости. `.env` не перезаписывается.
+
+После копирования проверьте вывод списка сервисов: в нём должен быть `migrate`.
+Затем повторно запустите только упавший job `deploy` для SHA
+`b2a33cb0c26663575c75eae84dc59d6ddc2f3997` из GitHub Actions. Не повторяйте
+job `publish`: оба образы для SHA уже опубликованы. Deploy-обёртка повторно
+проверит актуальность SHA ветки `dev`, сделает backup до миграции, применит
+04 идемпотентно и обновит `.deploy/releases` только после health/TLS и ledger
+проверок. `schema_migrations` руками не редактировать. Запускать старый SHA
+можно, только пока он остаётся актуальным tip `dev`; иначе проверка tip
+намеренно отклонит его.
+Если политика команды не позволяет повторно запускать job GitHub Actions,
+используйте штатный systemd запуск установленной root-owned обёртки по её
+локальному регламенту. Не вызывайте `scripts/deploy.sh` с `--rollback` для
+этого состояния: rollback не применяет отсутствующую миграцию.
+
 ## Доверенная конфигурация
 
 До первого автоматического развёртывания администратор обновляет
