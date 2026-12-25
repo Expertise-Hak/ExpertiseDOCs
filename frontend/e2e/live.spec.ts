@@ -57,6 +57,11 @@ test('registration, denied login, author login and persistent draft through Ngin
   await expect(page.getByRole('heading', { name: new RegExp(title) })).toBeVisible();
   await expect(page.getByText('Создан черновик', { exact: false })).toBeVisible();
 
+  await expect(page.getByText('Почта для связи: ' + email)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Отозвать заявку' })).toHaveCount(0);
+  await page.setViewportSize({ width: 320, height: 740 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+
   await page.route('**/logout', route => route.fulfill({ status: 503 }));
   const logoutButton = page.getByRole('button', { name: 'Выйти', exact: true });
   await logoutButton.click();
