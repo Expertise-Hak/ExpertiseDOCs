@@ -329,7 +329,7 @@ def load_form_query(db):
 def apply_form_data(db: Session, form: Form, data: FormDraftCreate, partial: bool = False) -> None:
     scalar_fields = (
         "type", "title", "author_organization", "editor",
-        "language", "field", "publication_place", "publication_date",
+        "language", "publication_place", "publication_date",
         "first_disclosure_date", "print_sheets",
     )
     for key in scalar_fields:
