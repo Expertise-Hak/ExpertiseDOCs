@@ -52,26 +52,27 @@ curl -fsS https://dev.myfavteam.ru/openapi.json -o /dev/null
 
 После перехода администратор обслуживает проект из доверенного каталога с тем же `COMPOSE_PROJECT_NAME`. Обновляйте копии скриптов, Compose, настроек Nginx и `.env` после отдельного просмотра и проверки изменений. GitHub Actions не копирует эти файлы и не обновляет рабочую копию на VPS. Разрешение на push в dev и публикацию образов остаётся частью доверенной границы приложения. Контейнер API по-прежнему имеет штатный доступ к БД и uploads.
 
-## 2. Дать VPS read-only доступ к HEAD ветки dev
+## 2. Проверить HEAD публичной ветки dev по HTTPS
 
-На VPS создайте **отдельный** ключ для чтения GitHub. Добавьте только публичную часть в Settings → Deploy keys целевого репозитория и оставьте флажок Allow write access снятым.
+VPS анонимно запрашивает `refs/heads/dev` командой `git ls-remote` по адресу `https://github.com/Expertise-Hak/ExpertiseDOCs.git`. Для этого нужны исходящий доступ к `github.com` по TCP 443 и актуальный пакет `ca-certificates`. Токены и ключи для чтения репозитория не требуются. Авторизация в GHCR остаётся отдельной.
 
-```bash
-ssh-keygen -t ed25519 -N '' -f "$trusted/github-read-only" -C expertisedocs-vps-readonly
-install -o root -g root -m 0600 "$src/ops/staging/github-ssh.conf" "$trusted/github-ssh.conf"
-```
-
-Запишите в `$trusted/github-known-hosts` проверенный публичный host key GitHub для `github.com`, возьмите его из [официального списка ключей GitHub](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints). Установите владельца root и режим 0600. Проверьте соединение и сравнение SHA.
+Если staging уже настроен, достаточно установить проверенный файл `dev-tip` из нового среза командой ниже в отсутствие активного развёртывания. При первичной настройке он уже установлен на шаге 1.
 
 ```bash
-GIT_SSH_COMMAND="ssh -F $trusted/github-ssh.conf" \
-  git -C / ls-remote --exit-code --refs git@github.com:Expertise-Hak/ExpertiseDOCs.git refs/heads/dev
-/usr/local/libexec/expertisedocs-dev-tip 'ПОДСТАВЬТЕ_ТЕКУЩИЙ_SHA_DEV'
+install -o root -g root -m 0750 /root/ExpertiseDOCs/ops/staging/dev-tip /usr/local/libexec/expertisedocs-dev-tip
 ```
+
+Скопируйте полный SHA последнего коммита [ветки dev](https://github.com/Expertise-Hak/ExpertiseDOCs/commits/dev/) и проверьте его на VPS.
+
+```bash
+/usr/local/libexec/expertisedocs-dev-tip 'ПОДСТАВЬТЕ_ТЕКУЩИЙ_SHA_DEV' && echo 'SHA совпадает'
+```
+
+Скрипт проверяет TLS-сертификат GitHub и запрещает перенаправления. Если SHA не совпадает, ветка недоступна, проверка TLS не пройдена или запрос не завершился за 25 секунд, развёртывание останавливается. Если репозиторий станет закрытым, анонимная проверка также завершится ошибкой.
 
 ## 3. Настроить ограниченный вход с GitHub Actions
 
-Создайте входной ключ Ed25519 **на административной машине**, например `ssh-keygen -t ed25519 -N '' -f staging-actions -C expertisedocs-actions-staging`. На VPS нужен только файл `staging-actions.pub`. Этот ключ и read-only ключ из шага 2 служат разным соединениям.
+Создайте входной ключ Ed25519 **на административной машине**, например `ssh-keygen -t ed25519 -N '' -f staging-actions -C expertisedocs-actions-staging`. На VPS нужен только файл `staging-actions.pub`.
 
 ```bash
 install -d -o root -g root -m 0755 /var/empty/expertise-deploy /etc/ssh/authorized_keys
