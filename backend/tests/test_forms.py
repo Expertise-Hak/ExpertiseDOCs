@@ -164,8 +164,16 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
     assert checked(client.get(path + "/returns", headers=author))[0]["reason"] == reason
     assert client.get(office_path + "/returns", headers=office).status_code == 404
     assert client.get(file_url, headers=office).status_code == 403
-    checked(client.patch(path, json={"publication_place": "Другой журнал"}, headers=author))
-    assert checked(client.post(path + "/submit", json={}, headers=author))["status"] == "submitted"
+    edited = checked(client.patch(path, json={"publication_place": "Другой журнал"}, headers=author))
+    assert edited["status"] == "rejected"
+    assert reason in edited["status_message"]
+    assert checked(client.get("/secretary/forms", headers=office)) == []
+    resubmitted = checked(client.post(path + "/submit", json={}, headers=author))
+    assert resubmitted["status"] == "submitted"
+    assert resubmitted["history"][-1]["action"] == "resubmitted"
+    assert any(event["action"] == "returned" and event["comment"] == reason
+               for event in resubmitted["history"])
+    assert [row["id"] for row in checked(client.get("/secretary/forms", headers=office))] == [draft["id"]]
     assert checked(client.post(office_path + "/accept", headers=office))["status"] == "accepted"
     assert client.post(office_path + "/assign", json={"expert_ids": [0]}, headers=office).status_code == 422
     assert checked(client.post(office_path + "/assign", json={"expert_ids": [expert.id]},

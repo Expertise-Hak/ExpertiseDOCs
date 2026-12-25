@@ -617,9 +617,8 @@ def update_form(form_id: int, data: FormDraftUpdate, db: Session = Depends(get_d
     old_status = form.status
     try:
         apply_form_data(db, form, data, partial=True)
-        form.status = FormStatus.DRAFT
         form.updated_at = datetime.now(timezone.utc)
-        record_form_event(db, form, user.id, "draft_saved", old_status, FormStatus.DRAFT)
+        record_form_event(db, form, user.id, "draft_saved", old_status, form.status)
         db.commit()
     except Exception:
         db.rollback()
@@ -687,7 +686,8 @@ def submit_form(form_id: int, data: FormSubmit, db: Session = Depends(get_db), u
     form.status = FormStatus.SUBMITTED
     form.submitted_at = now
     form.updated_at = now
-    record_form_event(db, form, user.id, "submitted", old_status, FormStatus.SUBMITTED)
+    action = "resubmitted" if old_status == FormStatus.REJECTED else "submitted"
+    record_form_event(db, form, user.id, action, old_status, FormStatus.SUBMITTED)
     try:
         db.commit()
     except Exception:
