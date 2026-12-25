@@ -63,7 +63,6 @@ async function withCertificates(form: Form): Promise<Form> {
 function wireDraft(d: FormDraft) {
   const issue = draftError(d);
   if (issue) throw Error(issue);
-  if (d.original_id) throw Error('API повторной экспертизы не согласован');
   if (d.title.length > 1000 || d.publication_place.length > 500 || d.author_organization.length > 500 ||
       d.field.length > 255 || d.editor.length > 255 || d.language.length > 50)
     throw Error('Проверьте длину названия (до 1000), места публикации и организации (до 500), направления и редактора (до 255), языка (до 50).');
@@ -73,6 +72,7 @@ function wireDraft(d: FormDraft) {
       c.organization.length > 255 || c.work_position.length > 255))
     throw Error('Проверьте данные соавторов. ФИО от 2 символов, каждое поле до 255 символов.');
   return {
+    original_id: d.original_id, changes: d.changes.trim(),
     title: d.title, type: wireType(d.type), field: d.field || null,
     author_organization: d.author_organization, language: d.language,
     print_sheets: d.print_sheets || null, editor: d.editor || null,

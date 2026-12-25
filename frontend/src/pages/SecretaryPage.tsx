@@ -193,6 +193,10 @@ export function SecretaryPage() {
           {!USE_MOCK && ['submitted','values_check'].includes(selected.status) && (!selected.revision || !selected.certificates?.length) &&
             <p className="hint-text">Для проверки нужна зафиксированная подача со справкой. Обновите карточку или верните заявку автору.</p>}
           {!USE_MOCK && selected.status === 'accepted' && <RouteSelection key={selected.event_id} f={selected} run={run} />}
+          {selected.original_id && <section className="request-card">
+            <h2>Повторная экспертиза по заявке №{selected.original_id}</h2>
+            <p>{selected.changes}</p>
+          </section>}
           {!!selected.opinions?.length && <section className="request-card">
             <h2>Подтверждённые мнения</h2>
             {selected.opinions.map(({opinion, version, recorded_at}, index) => <details key={index}>

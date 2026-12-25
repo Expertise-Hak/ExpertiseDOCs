@@ -388,6 +388,16 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
     assert client.get(path + "/conclusion/2/pdf", headers=author).content.startswith(b"%PDF")
     docx = client.get(path + "/conclusion/2/docx", headers=author)
     assert "ЭЗ-01" in Document(BytesIO(docx.content)).paragraphs[0].text
+    repeat = dict(original_id=draft["id"], changes="Новые данные")
+    assert client.post("/forms", json=repeat, headers=other).status_code == 404
+    assert client.post("/forms", json=dict(repeat, changes=" "), headers=author).status_code == 422
+    new = checked(client.post("/forms", json=repeat, headers=author), 201)
+    assert new["status"] == "draft" and new["original_id"] == draft["id"] and not new["files"]
+    new_path = f"/forms/{new['id']}"
+    assert client.patch(new_path, json={"original_id": None}, headers=author).status_code == 409
+    assert client.patch(new_path, json={"file_ids": [upload["id"]]}, headers=author).status_code == 422
+    assert checked(client.get(new_path, headers=author))["conclusion"] is None
+    assert checked(client.get(path, headers=author))["conclusion"] == approved["conclusion"]
 
 
 def test_coauthors_remain_scoped_to_the_current_form(client, account):

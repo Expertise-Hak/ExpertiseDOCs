@@ -65,6 +65,8 @@ class CoauthorOut(BaseModel):
 
 
 class FormDraftCreate(BaseModel):
+    original_id: int | None = Field(default=None, gt=0, strict=True)
+    changes: str = Field(default="", max_length=4000)
     student: StrictBool = False
     contact: EmailStr | None = Field(default=None, max_length=254)
     supervisor: str = Field(default="", max_length=255)
@@ -117,6 +119,8 @@ class FormEventOut(BaseModel):
 
 
 class FormResponse(BaseModel):
+    original_id: int | None = None
+    changes: str = ""
     conclusion: dict | None = None
     revision: int | None = None
     version: int = 0

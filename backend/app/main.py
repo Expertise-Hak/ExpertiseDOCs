@@ -338,6 +338,7 @@ def form_status_message(db: Session, form: Form) -> str:
 
 def serialize_form(db: Session, form: Form, include_history: bool = True, *, author_details=False) -> dict:
     details = db.get(AuthorDetails, form.id) if author_details else None
+    original_id = details.original_id if details else None
     students = set(details.student_coauthors) if details else set()
     coauthor_ids = form.coauthors_id or []
     file_ids = form.files_id or []
@@ -394,6 +395,8 @@ def serialize_form(db: Session, form: Form, include_history: bool = True, *, aut
         label = {"conclusion_registered": "На подписании", "conclusion_disagree": "Есть несогласие"}.get(
             action, "Мнения собраны")
     return {
+        "original_id": original_id,
+        "changes": details.changes if details else "",
         "revision": max((event["id"] for event in history), default=None),
         "version": sum(event["action"] in ("submitted", "resubmitted") for event in history),
         "id": form.id,
@@ -438,11 +441,29 @@ def apply_form_data(db: Session, form: Form, data: FormDraftCreate, partial: boo
                                 supervisor="", russian_title="", invalidated_through=0)
         db.add(details)
 
+    if partial and "original_id" in data.model_fields_set and data.original_id != details.original_id:
+        raise HTTPException(409, "Нельзя менять исходную заявку")
+    if not partial and data.original_id:
+        source = db.query(Form).filter_by(id=data.original_id, author_id=form.author_id).with_for_update(
+            read=True, of=Form).first()
+        if not source:
+            raise HTTPException(404, "Исходная заявка не найдена")
+        if not conclusions.approved_copy(db, source):
+            raise HTTPException(409, "Нужно утверждённое заключение по исходной заявке")
+        details.original_id = source.id
+    if details.original_id:
+        if not partial or "changes" in data.model_fields_set:
+            if not data.changes.strip():
+                raise HTTPException(422, "Опишите существенные изменения")
+            details.changes = data.changes.strip()
+    elif data.changes.strip():
+        raise HTTPException(422, "Для описания изменений укажите исходную заявку")
+
     def certificate_fields():
         return (form.title, form.type, form.author_organization, form.language, form.print_sheets,
                 form.publication_place, form.publication_date, form.first_disclosure_date,
                 tuple(form.coauthors_id or []), details.student, tuple(details.student_coauthors),
-                details.supervisor, details.russian_title)
+                details.supervisor, details.russian_title, details.changes)
 
     previous = certificate_fields()
     for key in ("student", "contact", "supervisor", "russian_title"):
@@ -508,6 +529,10 @@ def apply_form_data(db: Session, form: Form, data: FormDraftCreate, partial: boo
             raise HTTPException(422, "Файлы не найдены или принадлежат другому пользователю",)
         if form.status != FormStatus.APPROVED and any(item.type == FileType.THESES for item in found):
             raise HTTPException(422, "Тезисы можно приложить только после согласования заявки")
+        if details.original_id and file_ids:
+            source = db.get(Form, details.original_id)
+            if set(source.files_id or []).intersection(file_ids):
+                raise HTTPException(422, "Для повторной экспертизы загрузите новый комплект")
         form.files_id = file_ids
 
 
@@ -682,7 +707,10 @@ def my_forms(
         pattern = f"%{search.strip()}%"
         query = query.filter(or_(Form.title.ilike(pattern), Form.publication_place.ilike(pattern), Form.editor.ilike(pattern), Form.direction.ilike(pattern),))
     forms = query.order_by(Form.created_at.desc(), Form.id.desc()).offset(skip).limit(limit).all()
-    return [serialize_form(db, item, include_history=False) for item in forms]
+    originals = dict(db.query(AuthorDetails.form_id, AuthorDetails.original_id).filter(
+        AuthorDetails.form_id.in_([item.id for item in forms]), AuthorDetails.original_id.isnot(None)).all())
+    return [dict(serialize_form(db, item, include_history=False), original_id=originals.get(item.id))
+            for item in forms]
 
 
 @app.get('/forms/{form_id}', response_model=FormResponse, tags=['Author'], summary='Получить свою заявку')
@@ -831,7 +859,7 @@ def submit_form(form_id: int, data: FormSubmit, db: Session = Depends(get_db), u
     snapshot = {key: card[key] for key in (
         "type", "title", "language", "field_name", "publication_place", "publication_date",
         "first_disclosure_date", "editor", "print_sheets", "coauthors", "author_organization",
-        "student", "contact", "supervisor", "russian_title"
+        "student", "contact", "supervisor", "russian_title", "original_id", "changes"
     )}
     snapshot["field"] = snapshot.pop("field_name")
     db.execute(text("""

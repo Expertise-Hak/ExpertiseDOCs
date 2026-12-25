@@ -303,11 +303,11 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
           </div>
         )}
 
-        {USE_MOCK && canDownloadConclusion && <section className="request-card">
+        {canDownloadConclusion && <section className="request-card">
           <h2>Повторная экспертиза</h2>
           <p>Если содержание существенно изменилось, уточните необходимость новой экспертизы у ответственного. Исходное ЭЗ останется связано с прежней версией.</p>
           <label className="form-row">Существенные изменения
-            <textarea value={changes} disabled={pending} onChange={e => setChanges(e.target.value)} />
+            <textarea maxLength={4000} value={changes} disabled={pending} onChange={e => setChanges(e.target.value)} />
           </label>
           <button className="new-request-button" disabled={pending || !changes.trim()}
             onClick={() => startRepeat(selected)}>Создать связанную заявку</button>
