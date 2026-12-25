@@ -23,7 +23,7 @@ services:
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-auth_db}
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
-      FILES_API_KEY: ${FILES_API_KEY:-}
+      MAX_UPLOAD_SIZE_MIB: ${MAX_UPLOAD_SIZE_MIB:-30}
       S3_ENDPOINT: ${S3_ENDPOINT:-https://s3.twcstorage.ru}
       S3_REGION: ${S3_REGION:-ru-1}
       S3_BUCKET: ${S3_BUCKET:-}
@@ -49,6 +49,7 @@ services:
     environment:
       BACKEND_UPSTREAM: http://api:8000
       NGINX_ENVSUBST_FILTER: "^BACKEND_UPSTREAM$$"
+      MAX_UPLOAD_SIZE_MIB: ${MAX_UPLOAD_SIZE_MIB:-30}
     ports:
       - "127.0.0.1:${FRONTEND_PORT_PUBLISHED:-3000}:80"
     depends_on:
@@ -66,7 +67,9 @@ services:
     environment:
       DOMAIN: ${DOMAIN:-localhost}
       NGINX_ENVSUBST_FILTER: "^DOMAIN$$"
+      MAX_UPLOAD_SIZE_MIB: ${MAX_UPLOAD_SIZE_MIB:-30}
     volumes:
+      - ./frontend/nginx/19-upload-limit.envsh:/docker-entrypoint.d/19-upload-limit.envsh:ro
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./nginx/${NGINX_CONF:-templates}:/etc/nginx/templates:ro
       - ./certbot/www:/var/www/certbot:ro
