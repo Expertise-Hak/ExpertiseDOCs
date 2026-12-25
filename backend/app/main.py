@@ -27,7 +27,7 @@ from app.schemes import (
     FormDraftUpdate, FormSubmit, FormResponse, FormFileOut,
     ReturnRequest, AssignExperts, CoauthorOut, ReviewSave, ConclusionCreate,
     AuthorCertificateCreate, AuthorCertificateResponse, CertificateSignRequest,
-    CertificateCheckRequest, IntakeCheck, SecretaryCard)
+    CertificateCheckRequest, IntakeCheck, SecretaryCard, RouteSelection)
 from app.auth import (
     hash_password, verify_password, start_session, session_tokens, read_session_token,
     get_current_user, require_role, security)
@@ -996,14 +996,59 @@ def intake_context(db: Session, form: Form):
     return submissions, certificate
 
 
+ROUTE_EVENTS = {"route_a": "А", "route_b": "Б"}
+
+
+def route_event(field: Field) -> str:
+    name = " ".join(field.name.casefold().split())
+    return "route_a" if name == "математическая робототехника" else "route_b"
+
+
+def latest_event_id(db: Session, form_id: int):
+    return db.query(FormEvent.id).filter_by(form_id=form_id).order_by(FormEvent.id.desc()).limit(1).scalar()
+
+
+def confirmed_route(db: Session, form: Form):
+    event = db.query(FormEvent.action).filter(
+        FormEvent.form_id == form.id,
+        FormEvent.action.in_([*ROUTE_EVENTS, "returned", "submitted", "resubmitted"])
+    ).order_by(FormEvent.id.desc()).first()
+    return ROUTE_EVENTS.get(event.action) if event else None
+
+
+@app.post('/secretary/forms/{form_id}/route', response_model=SecretaryCard, tags=['Secretary'])
+def select_route(form_id: int, data: RouteSelection, db: Session = Depends(get_db),
+                 user: User = Depends(require_role('IECC_secretary'))):
+    form = db.query(Form).filter_by(id=form_id).with_for_update(of=Form).first()
+    if not form or form.status in (FormStatus.DRAFT, FormStatus.REJECTED):
+        raise HTTPException(404, "Заявка не найдена")
+    if form.status != FormStatus.ACCEPTED or latest_event_id(db, form_id) != data.event_id:
+        raise HTTPException(409, "Состояние заявки изменилось. Обновите карточку")
+    field = db.query(Field).filter_by(id=data.field_id, is_active=True).with_for_update(read=True).first()
+    if not field:
+        raise HTTPException(422, "Выберите действующее направление")
+    action = route_event(field)
+    if form.field_id != field.id or confirmed_route(db, form) != ROUTE_EVENTS[action]:
+        form.field = field
+        form.updated_at = datetime.now(timezone.utc)
+        record_form_event(db, form, user.id, action, form.status, form.status, field.name)
+        db.commit()
+    return secretary_form_detail(form_id, db, user)
+
+
 @app.get('/secretary/forms/{form_id}', response_model=SecretaryCard, tags=['Secretary'])
 def secretary_form_detail(form_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
-    form = get_secretary_form(db, form_id)
+    form = secretary_visible_forms(db.query(Form)).filter_by(id=form_id).with_for_update(read=True, of=Form).first()
+    if not form:
+        raise HTTPException(404, "Заявка не найдена")
     submissions, cert = intake_context(db, form)
     inspections = db.query(CertificateAudit).join(AuthorCertificate).filter(
         AuthorCertificate.form_id == form.id, CertificateAudit.event == "intake"
     ).order_by(CertificateAudit.id).all()
+    fields = db.query(Field).filter_by(is_active=True).order_by(Field.name).all() if form.status == FormStatus.ACCEPTED else []
     return dict(serialize_form(db, form), version=len(submissions),
+                route=confirmed_route(db, form), event_id=latest_event_id(db, form.id),
+                active_fields=[dict(id=f.id, name=f.name, code=f.code) for f in fields],
                 submission_id=submissions[-1].id if submissions else None,
                 certificate=serialize_certificate(db, cert) if cert else None,
                 inspections=[dict(json.loads(row.details), at=row.created_at, by=row.actor_id)

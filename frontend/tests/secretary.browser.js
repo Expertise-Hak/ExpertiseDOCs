@@ -200,6 +200,14 @@ export async function testSecretary() {
     const accepted = await secretaryReal.execute(id,7,{kind:'accept',inspection:verified});
     check(accepted.status === 'accepted' && accepted.revision === 7 &&
       accepted.certificates[0].scan.id === 55 && accepted.office.checks[0].note === inspection.note, 'real acceptance card');
+    window.fetch = async (path, init) => {
+      const body = JSON.parse(init.body);
+      check(path === '/secretary/forms/' + id + '/route' && init.method === 'POST' &&
+        body.event_id === 42 && body.field_id === 3 && !('route' in body), 'server selects the route');
+      return Response.json({id,status:'accepted',files:[],coauthors:[],field_id:3,event_id:43,route:'Б'});
+    };
+    const routed = await secretaryReal.execute(id,7,{kind:'route',fieldId:3,eventId:42});
+    check(routed.office.route === 'Б' && routed.event_id === 43, 'persisted route');
   } finally { window.fetch = savedFetch; }
   await logout();
   return { author:authorResult.checks, secretary:total, generationMs:edition.generationMs };

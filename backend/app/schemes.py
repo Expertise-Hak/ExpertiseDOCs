@@ -202,7 +202,21 @@ class IntakeCheck(BaseModel):
     note: str = Field(default="", max_length=4000)
 
 
+class RouteSelection(BaseModel):
+    field_id: int = Field(gt=0)
+    event_id: int = Field(gt=0)
+
+
+class FieldOption(BaseModel):
+    id: int
+    name: str
+    code: str
+
+
 class SecretaryCard(FormResponse):
+    route: str | None
+    event_id: int | None
+    active_fields: list[FieldOption]
     submission_id: int | None
     version: int
     certificate: AuthorCertificateResponse | None

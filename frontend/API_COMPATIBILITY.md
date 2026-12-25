@@ -114,7 +114,7 @@ CONTRACT_MATCH означает совпадение используемой ч
 | SEC-03 | M | Проверка комплектности и оформления | get, download, execute(check) → 24 16 22 | CONTRACT_MATCH | B5. Проверка и приём текущей подачи |
 | SEC-04 | M | Приём заявки | execute(accept) → 25 | CONTRACT_MATCH | B5. Проверка и приём текущей подачи |
 | SEC-05 | M | Возврат с причиной | execute(return), get → 26 33 | CONTRACT_MATCH | Причина и история возвратов, включая accepted |
-| SEC-06 | M | Направление и маршрут | execute(route) → - | MOCK_ONLY | B6. Серверный маршрут не определён |
+| SEC-06 | M | Направление и маршрут | execute(route) → POST /secretary/forms/{form_id}/route | PARTIAL | Направление и маршрут сохранены. Автоподбор комиссии ещё не подключён |
 | SEC-07 | M | Назначение комиссии | execute(team) → 27 | BACKEND_BLOCKED | B6. Контракт принимает только expert_ids |
 | SEC-08 | M | Изменение состава | execute(team) → - | MOCK_ONLY | B6. Нет смены комиссии и пересчёта |
 | SEC-09 | S | Контроль сроков и напоминания | Deadline | PARTIAL | Сроки видны, отправка напоминаний не подтверждена |

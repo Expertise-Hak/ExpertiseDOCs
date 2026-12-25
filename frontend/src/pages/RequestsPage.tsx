@@ -26,6 +26,8 @@ const historyLabels: Record<string, string> = {
   resubmitted: 'Заявка повторно отправлена на проверку',
   returned: 'Заявка возвращена на доработку',
   accepted: 'Заявка принята в работу',
+  route_a: 'Подтверждён маршрут А',
+  route_b: 'Подтверждён маршрут Б',
   experts_assigned: 'Назначены эксперты',
   external_reviews_completed: 'Экспертиза завершена',
   certificate_generated: 'Сформирована авторская справка',

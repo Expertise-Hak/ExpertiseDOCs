@@ -68,7 +68,7 @@ export type Command =
   | ({ kind: 'check' } & CheckInput)
   | { kind: 'accept'; inspection?: CheckInput }
   | { kind: 'return'; reason: string; note: string }
-  | { kind: 'route'; fieldId: number }
+  | { kind: 'route'; fieldId: number; eventId?: number }
   | { kind: 'team'; members: number[]; chair: number; limits: Limits }
   | { kind: 'register'; heading?: string; number: string; date: string; text: string }
   | { kind: 'external'; reason: string; recipient: string; notified: boolean }

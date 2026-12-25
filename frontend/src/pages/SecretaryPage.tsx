@@ -11,7 +11,7 @@ import type { Form } from '../types';
 import { DashboardPage } from './DashboardPage';
 import { Status, Deadline, RecordInfo } from './RequestInfo';
 import { MemoPanel } from './MemoPanel';
-import { Assignment, ConclusionDraft, ExternalReview, Inspection, Issue, Review } from './SecretaryActions';
+import { Assignment, ConclusionDraft, ExternalReview, Inspection, Issue, Review, RouteSelection } from './SecretaryActions';
 
 function FileList({ f }: { f: Form }) {
   const cert = currentCertificate(f);
@@ -125,7 +125,7 @@ export function SecretaryPage() {
   function updated(form: Form) {
     setSelected(form);
     setError('');
-    setNotice(USE_MOCK ? last(form.history)?.action ?? 'Сохранено' : form.status === 'accepted' ? 'Заявка принята' : 'Проверка сохранена');
+    setNotice(USE_MOCK ? last(form.history)?.action ?? 'Сохранено' : form.office?.route ? 'Маршрут сохранён' : form.status === 'accepted' ? 'Заявка принята' : 'Проверка сохранена');
     window.scrollTo(0, 0);
   }
   function run(cmd: Command, confirmation?: string) {
@@ -190,6 +190,7 @@ export function SecretaryPage() {
           <FileList key={selected.id} f={selected} />
           {!USE_MOCK && ['submitted','values_check'].includes(selected.status) && (!selected.revision || !selected.certificates?.length) &&
             <p className="hint-text">Для проверки нужна зафиксированная подача со справкой. Обновите карточку или верните заявку автору.</p>}
+          {!USE_MOCK && selected.status === 'accepted' && <RouteSelection key={selected.event_id} f={selected} run={run} />}
           {!USE_MOCK && selected.status === 'accepted' && <p className="hint-text">Назначение комиссии недоступно. Сервер пока не предоставляет список доступных экспертов и полномочия председателя.</p>}
           {!USE_MOCK && selected.status === 'awaiting_approvement' && <ConclusionDraft id={selected.id} />}
           {(['submitted','values_check'].includes(selected.status) || (!USE_MOCK && selected.status === 'accepted')) && <Inspection f={selected} run={run} />}

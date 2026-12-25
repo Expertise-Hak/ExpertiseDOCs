@@ -2,7 +2,7 @@ import { adaptForm } from './forms.real';
 import { downloadDocument } from './files.real';
 import { apiRequest } from './client';
 import type { Form, FormReturn } from '../types';
-import type { Check, SecretaryApi } from './secretary.interface';
+import type { Check, Route, SecretaryApi } from './secretary.interface';
 
 function adapt(form: Form): Form {
   if (['draft','rejected','withdrawn'].includes(form.status)) throw Error('Текущая редакция недоступна секретарю');
@@ -11,6 +11,7 @@ function adapt(form: Form): Form {
 
 interface SecretaryCard extends Form {
   submission_id?: number;
+  route?: Route | null;
   inspections?: Check[];
   certificate?: {
     id: number; version: number; pdf_file_id: number; docx_file_id: number;
@@ -31,7 +32,7 @@ function card(row: SecretaryCard) {
     form.all_authors_are_students = c.all_authors_are_students;
   }
   form.revision = row.submission_id;
-  form.office = { checks: row.inspections };
+  form.office = { checks: row.inspections, route: row.route ?? undefined };
   return form;
 }
 
@@ -55,6 +56,15 @@ export const secretaryReal: SecretaryApi = {
     return f;
   },
   async execute(id, _revision, cmd) {
+    if (cmd.kind === 'route') {
+      if (!cmd.eventId) throw Error('Обновите карточку заявки');
+      const result = await apiRequest<SecretaryCard>(`/secretary/forms/${id}/route`, {
+        method: 'POST', body: JSON.stringify({ field_id: cmd.fieldId, event_id: cmd.eventId }),
+      });
+      if (result.id !== id || result.field_id !== cmd.fieldId || !result.route)
+        throw Error('Сервер не подтвердил маршрут');
+      return card(result);
+    }
     if (cmd.kind === 'check' || cmd.kind === 'accept') {
       const inspection = cmd.kind === 'check' ? cmd : cmd.inspection;
       if (!_revision || !inspection?.certificateId) throw Error('Обновите карточку заявки');
