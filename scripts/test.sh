@@ -46,15 +46,15 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 compose config --quiet
-if ! rg -Fq 'compose run --rm --no-deps migrate' "$root/scripts/deploy.sh" ||
-   ! rg -Fq 'grep -Fxq migrate' "$root/ops/staging/staging-deploy"; then
+if ! grep -Fq 'compose run --rm --no-deps migrate' "$root/scripts/deploy.sh" ||
+   ! grep -Fq 'grep -Fxq migrate' "$root/ops/staging/staging-deploy"; then
   printf '%s\n' 'Trusted deployment must run and require the migration service.' >&2
   exit 1
 fi
 export RELEASE_SHA=0000000000000000000000000000000000000000
 deploy_services=$(compose -f "$root/docker-compose.deploy.yaml" --profile web config --services)
 unset RELEASE_SHA
-if ! printf '%s\n' "$deploy_services" | rg -Fxq migrate; then
+if ! printf '%s\n' "$deploy_services" | grep -Fxq migrate; then
   printf '%s\n' 'Deployment Compose is missing the migration service.' >&2
   exit 1
 fi
