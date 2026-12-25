@@ -1,6 +1,6 @@
 import { apiRequest, ApiError } from './client';
 import type { Form } from '../types';
-import type { ExpertApi } from './expert.interface';
+import type { ExpertApi, ServerDraft } from './expert.interface';
 import { formDocuments } from './expertRules';
 import { adaptForm } from './forms.real';
 import { downloadDocument } from './files.real';
@@ -16,15 +16,16 @@ export function reviewOptions(signal: AbortSignal) {
   return apiRequest<ReviewOption[]>('/expert/review-options', { signal });
 }
 
-export async function saveReview(id: number, option_ids: number[], reason: string, submit: boolean) {
+export async function saveReview(id: number, option_ids: number[], reason: string, submit: boolean, expected_updated_at: string | null) {
   if (submit && !option_ids.length) throw Error('Выберите хотя бы один пункт');
   if (Array.from(reason).length > 4000) throw Error('Обоснование не должно превышать 4000 символов');
-  const result = await apiRequest<{ id: number; assignment_id: number; status: string }>(
+  const result = await apiRequest<{ id: number; assignment_id: number; status: string; updated_at: string }>(
     `/expert/assignments/${id}/review`, {
-      method: 'PUT', body: JSON.stringify({ option_ids, reason: reason.trim() || null, submit }),
+      method: 'PUT', body: JSON.stringify({ expected_updated_at, option_ids, reason: reason.trim() || null, submit }),
     });
-  if (result.assignment_id !== id || !Number.isInteger(result.id) || result.status !== (submit ? 'submitted' : 'draft'))
+  if (!result.updated_at || result.assignment_id !== id || !Number.isInteger(result.id) || result.status !== (submit ? 'submitted' : 'draft'))
     throw Error('Сервер не подтвердил операцию. Обновите список назначений.');
+  return result.updated_at;
 }
 
 export const expertReal: ExpertApi = {
@@ -37,10 +38,10 @@ export const expertReal: ExpertApi = {
     })));
   },
   async get(id) {
-    const data = await apiRequest<{ assignment_id: number; form: Form }>('/expert/assignments/' + id, { cache: 'no-store' });
+    const data = await apiRequest<{ assignment_id: number; form: Form; review_draft?: ServerDraft | null }>('/expert/assignments/' + id, { cache: 'no-store' });
     if (data.assignment_id !== id) throw Error('Получено другое назначение. Обновите список.');
     const form = adaptForm(data.form);
-    return { id, form, documents: formDocuments(form) };
+    return { id, form, serverDraft: data.review_draft, documents: formDocuments(form) };
   },
   async preview(id, fileId) {
     const card = await expertReal.get(id);

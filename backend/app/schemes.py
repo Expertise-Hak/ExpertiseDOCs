@@ -170,6 +170,7 @@ class AssignExperts(BaseModel):
 
 
 class ReviewSave(BaseModel):
+    expected_updated_at: datetime | None = None
     option_ids: list[int] = Field(default_factory=list)
     reason: str | None = Field(default=None, max_length=4000)
     submit: bool = False

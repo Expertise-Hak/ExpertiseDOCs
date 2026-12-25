@@ -67,12 +67,16 @@ export async function testRolesReal() {
     }
     if (role === 'expert') {
       if (path === '/expert/assignments') return Response.json(submitted ? [] : [{assignment_id:4}]);
-      if (path.endsWith('/4')) return Response.json({assignment_id:4, form:{...form,status:'under_review'}});
+      if (path.endsWith('/4')) return Response.json({assignment_id:4,
+        review_draft:writes ? {option_ids:[88],reason:'Сохранённый текст',updated_at:'2026-01-01T10:00:00Z'} : null, form:{...form,status:'under_review'}});
       if (path.endsWith('/review-options')) return Response.json([{id:88,code:'А',label:'Серверный критерий'}]);
       if (path.endsWith('/review') && JSON.parse(init.body).option_ids[0] === 88) {
+        const body = JSON.parse(init.body);
+        if (body.reason !== 'Сохранённый текст' ||
+          body.expected_updated_at !== (writes ? '2026-01-01T10:00:00Z' : null)) throw Error('draft revision');
         writes++;
         submitted = JSON.parse(init.body).submit;
-        return Response.json({id:1,assignment_id:4,status:submitted?'submitted':'draft'});
+        return Response.json({id:1,assignment_id:4,updated_at:'2026-01-01T10:00:00Z',status:submitted?'submitted':'draft'});
       }
     }
     denied++;
@@ -116,9 +120,14 @@ export async function testRolesReal() {
     await checkDocument();
     if (!button('Отправить мнение').disabled || one('#chair-title')) throw Error('unexpected expert action');
     one('.sec-check input').click();
+    fill('textarea','Сохранённый текст');
     await until(()=>!button('Сохранить черновик').disabled,'draft enabled');
     button('Сохранить черновик').click();
     await until(()=>contains('Черновик сохранён'),'draft saved');
+    button('← К назначениям').click();
+    await until(()=>one('.request-row'),'assignment list');
+    one('.request-row').click();
+    await until(()=>one('.sec-check input')?.checked && one('textarea')?.value === 'Сохранённый текст','restored opinion');
     button('Отправить мнение').click();
     await until(()=>contains('Мнение отправлено') && contains('Нет действующих назначений'),'completed');
     if (writes !== 2) throw Error('duplicate writes');

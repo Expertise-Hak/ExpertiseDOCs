@@ -217,7 +217,7 @@ export function ExpertPage() {
           <RecordInfo f={selected.form} />
           <DocumentPreview item={selected} />
           {!USE_MOCK && selected.form.status === 'under_review' &&
-            <ServerReview id={selected.id} lock={setBusy} onSubmitted={async () => {
+            <ServerReview id={selected.id} draft={selected.serverDraft} lock={setBusy} onSubmitted={async () => {
               await load();
               notify('Мнение отправлено. Назначение завершено.');
             }} />}

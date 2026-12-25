@@ -285,7 +285,16 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
     assert preview.headers["cache-control"] == "no-store"
     assert client.put(task + "/review", json={"option_ids": [0], "submit": True}, headers=reviewer).status_code == 422
     opinion = dict(option_ids=[option.id], reason="Проверено")
-    assert checked(client.put(task + "/review", json=opinion, headers=reviewer))["status"] == "draft"
+    assert checked(client.get(task, headers=reviewer))["review_draft"] is None
+    opinion["expected_updated_at"] = None
+    saved = checked(client.put(task + "/review", json=opinion, headers=reviewer))
+    assert saved["status"] == "draft"
+    assert client.put(task + "/review", json=opinion, headers=reviewer).status_code == 409
+    draft_opinion = checked(client.get(task, headers=reviewer))["review_draft"]
+    assert draft_opinion == dict(option_ids=[option.id], reason="Проверено", updated_at=saved["updated_at"])
+    assert client.get(task, headers=unassigned).status_code == 404
+    assert client.get(task, headers=office).status_code == 403
+    opinion["expected_updated_at"] = draft_opinion["updated_at"]
     assert checked(client.put(task + "/review", json=dict(opinion, submit=True),
                               headers=reviewer))["status"] == "submitted"
     assert client.put(task + "/review", json=opinion, headers=reviewer).status_code == 404
@@ -295,7 +304,7 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
         assignments = checked(client.get("/expert/assignments", headers=headers))
         assert len(assignments) == 1
         url = f"/expert/assignments/{assignments[0]['assignment_id']}/review"
-        assert checked(client.put(url, json=dict(opinion, submit=True), headers=headers))["status"] == "submitted"
+        assert checked(client.put(url, json=dict(opinion, expected_updated_at=None, submit=True), headers=headers))["status"] == "submitted"
     assert checked(client.get(path, headers=author))["status"] == "awaiting_approvement"
     for version in (1, 2):
         result = checked(client.post(office_path + "/conclusion", json={"content": "Черновик ЭЗ"}, headers=office))
