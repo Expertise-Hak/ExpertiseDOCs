@@ -7,7 +7,7 @@ import pytest
 from docx import Document
 from sqlalchemy import select, text
 
-from app.tables import Expert, Field, Form, FormStatus, ReviewOption
+from app.tables import Expert, Field, Form, FormEvent, FormStatus, ReviewOption
 
 
 def checked(response, status=200):
@@ -201,12 +201,18 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
     db.commit()
     accepted = checked(client.get(office_path, headers=office))
     assert accepted["route"] is None
+    assign = office_path + "/assign"
+    assert client.post(assign, json={"expert_ids": [expert.id]}, headers=office).status_code == 409
+    assert client.post(assign, json={"expert_ids": [expert.id, expert.id]}, headers=office).status_code == 422
+    assert client.post(assign, json={"expert_ids": [True]}, headers=office).status_code == 422
     assert disabled.id not in [f["id"] for f in accepted["active_fields"]]
     choice = dict(field_id=robot.id, event_id=accepted["event_id"])
     assert client.post(routing, json=choice, headers=author).status_code == 403
     assert client.post(routing, json={**choice, "field_id": disabled.id}, headers=office).status_code == 422
     routed = checked(client.post(routing, json=choice, headers=office))
     assert routed["route"] == "А" and routed["field_id"] == robot.id
+    mismatch = client.post(assign, json={"expert_ids": [expert.id]}, headers=office)
+    assert mismatch.status_code == 409 and "Специализация" in mismatch.text
     assert client.post(routing, json=choice, headers=office).status_code == 409
     choice = dict(field_id=field.id, event_id=routed["event_id"])
     assert checked(client.post(routing, json=choice, headers=office))["route"] == "Б"
@@ -264,8 +270,11 @@ def test_assignment_rejects_a_conflicted_committee_member(client, db, account):
     db.add_all([form, expert])
     db.commit()
 
+    expert.fields = [field.id]
+    db.add(FormEvent(form_id=form.id, action="route_b"))
+    db.commit()
     response = client.post(f"/secretary/forms/{form.id}/assign", headers=office, json={"expert_ids": [expert.id]})
-    assert response.status_code == 409
+    assert response.status_code == 409 and "редактора" in response.text
     db.refresh(form)
     assert form.status == FormStatus.ACCEPTED
     assert not form.assignments

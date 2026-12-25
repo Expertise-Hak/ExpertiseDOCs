@@ -1135,7 +1135,7 @@ def assign_experts(form_id: int, data: AssignExperts, db: Session = Depends(get_
     form = db.query(Form).filter(Form.id == form_id).with_for_update(of=Form).first()
     if form is None:
         raise HTTPException(404, "Заявка не найдена")
-    expert_ids = list(dict.fromkeys(data.expert_ids))
+    expert_ids = data.expert_ids
     if form.status == FormStatus.UNDER_REVIEW:
         active_ids = {
             row.expert_id for row in db.query(FormAssignment.expert_id).filter(
@@ -1147,9 +1147,18 @@ def assign_experts(form_id: int, data: AssignExperts, db: Session = Depends(get_
         raise HTTPException(409, "Изменение состава требует отдельного решения")
     if form.status != FormStatus.ACCEPTED:
         raise HTTPException(409, "Экспертизу можно начать только после приёма заявки")
-    experts = db.query(Expert).filter(Expert.id.in_(expert_ids)).all()
+    field = db.query(Field).filter_by(id=form.field_id, is_active=True).with_for_update(read=True).first()
+    if not field or confirmed_route(db, form) != ROUTE_EVENTS[route_event(field)]:
+        raise HTTPException(409, "Сначала подтвердите актуальное направление и маршрут")
+    experts = (db.query(Expert).filter(Expert.id.in_(expert_ids)).order_by(Expert.id)
+               .with_for_update(read=True, of=Expert).all())
     if len(experts) != len(expert_ids):
         raise HTTPException(422, "Один или несколько экспертов не найдены")
+    if any(field.id not in (item.fields or []) for item in experts):
+        raise HTTPException(409, "Специализация эксперта не соответствует направлению заявки")
+    # Keep account status and role stable until the assignments commit.
+    db.query(User).filter(User.id.in_([item.user_id for item in experts])).order_by(
+        User.id).with_for_update(read=True, of=User).populate_existing().all()
     if any(item.status != ExpertStatus.AVAILABLE or item.user is None
            or item.user.status != UserStatus.ACTIVE or item.user.role is None
            or item.user.role.code != "expert" for item in experts):
