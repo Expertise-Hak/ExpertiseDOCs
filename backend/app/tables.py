@@ -142,7 +142,6 @@ class Form(Base):
     first_disclosure_date = Column(Date)
     coauthors_id = Column(ARRAY(BigInteger), nullable=False, default=list)
     language = Column(String(50), nullable=False, default='ru')
-    direction = Column(String(255))
     publication_place = Column(String(500))
     publication_date = Column(Date)
     field_id = Column(BigInteger, ForeignKey('fields.id', ondelete='RESTRICT'))

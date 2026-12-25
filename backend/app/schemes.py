@@ -64,7 +64,6 @@ class FormDraftCreate(BaseModel):
     publication_date: date | None = None
     first_disclosure_date: date | None = None
     language: str = Field(default='ru', max_length=50)
-    direction: str | None = Field(default=None, max_length=255)
     field: str | None = Field(default=None, min_length=1, max_length=255)
     print_sheets: Decimal | None = Field(default=None, gt=0, max_digits=8, decimal_places=2)
     file_ids: list[int] = Field(default_factory=list)
@@ -109,7 +108,6 @@ class FormResponse(BaseModel):
     author_organization: str | None
     editor: str | None
     language: str
-    direction: str | None
     publication_place: str | None
     publication_date: date | None
     first_disclosure_date: date | None

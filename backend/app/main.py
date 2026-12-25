@@ -34,7 +34,7 @@ from app.certificate_service import (
     build_certificate_pdf,
 )
 
-app = FastAPI(title="Auth Service", description="REST API сервис авторизации с JWT (Access/Refresh)", version="1.0.0")
+app = FastAPI()
 STORAGE_DIR = Path(os.getenv('STORAGE_DIR', '/app/storage'))
 STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 upload_router = APIRouter(route_class=UploadLimitRoute)
@@ -307,7 +307,6 @@ def serialize_form(db: Session, form: Form, include_history: bool = True) -> dic
         "author_organization": form.author_organization,
         "editor": form.editor,
         "language": form.language,
-        "direction": form.direction,
         "publication_place": form.publication_place,
         "publication_date": form.publication_date,
         "first_disclosure_date": form.first_disclosure_date,
@@ -332,7 +331,7 @@ def load_form_query(db):
 def apply_form_data(db: Session, form: Form, data: FormDraftCreate, partial: bool = False) -> None:
     scalar_fields = (
         "type", "title", "author_organization", "editor",
-        "language", "direction", "publication_place", "publication_date",
+        "language", "publication_place", "publication_date",
         "first_disclosure_date", "print_sheets",
     )
     for key in scalar_fields:
@@ -420,13 +419,7 @@ def validate_file_content(filename: str, file_type: FileType, content: bytes) ->
         raise HTTPException(422, "Содержимое файла не соответствует его формату")
 
 
-def save_stored_file(
-    db: Session,
-    filename: str,
-    file_type: FileType,
-    content: bytes,
-    uploaded_by: int,
-) -> tuple[StoredFile, Path]:
+def save_stored_file(db: Session, filename: str, file_type: FileType, content: bytes, uploaded_by: int,) -> tuple[StoredFile, Path]:
     suffix = Path(filename).suffix[:20]
     stored_name = f"{uuid.uuid4().hex}{suffix}"
     path = STORAGE_DIR / stored_name
@@ -525,7 +518,7 @@ def my_forms(
         query = query.filter(func.date(Form.created_at) <= date_to)
     if search:
         pattern = f"%{search.strip()}%"
-        query = query.filter(or_(Form.title.ilike(pattern), Form.publication_place.ilike(pattern), Form.editor.ilike(pattern), Form.direction.ilike(pattern),))
+        query = query.filter(or_(Form.title.ilike(pattern), Form.publication_place.ilike(pattern), Form.editor.ilike(pattern), Form.field.ilike(pattern),))
     forms = query.order_by(Form.created_at.desc(), Form.id.desc()).offset(skip).limit(limit).all()
     return [serialize_form(db, item, include_history=False) for item in forms]
 
@@ -690,7 +683,7 @@ def download_file(file_id: int, db: Session = Depends(get_db), user: User = Depe
     stored_file = db.query(StoredFile).filter(StoredFile.id == file_id).first()
     if stored_file is None:
         raise HTTPException(404, "Файл не найден")
-    allowed = stored_file.uploaded_by == user.id or user.role.code in ("IECC_secretary", "admin",)
+    allowed = stored_file.uploaded_by == user.id or user.role.code == "IECC_secretary"
     if not allowed and user.role.code == "expert":
         expert_id = (db.query(Expert.id).filter(Expert.user_id == user.id).scalar_subquery())
         allowed = (db.query(FormAssignment.id).join(Form, Form.id == FormAssignment.form_id).filter(FormAssignment.expert_id == expert_id, FormAssignment.status == AssignmentStatus.ACTIVE, Form.files_id.contains([file_id])).first() is not None)
