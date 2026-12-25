@@ -73,6 +73,13 @@ async function unsupported(): Promise<never> {
   throw Error('Операция пока доступна только в демонстрационном режиме');
 }
 
+export function patchDraft(id: number, data: FormDraft, keepField = false) {
+  const draft = wireDraft(data);
+  // PATCH distinguishes a missing field (unchanged) from null (clear).
+  const body = JSON.stringify(keepField ? { ...draft, field: undefined } : draft);
+  return apiRequest<Form>(`/forms/${id}`, { method: 'PATCH', body }).then(withCertificates);
+}
+
 export const formsApiReal: FormsApi = {
   listFields: () => apiRequest<Field[]>('/fields'),
   async listMyForms() {
@@ -89,8 +96,7 @@ export const formsApiReal: FormsApi = {
   getForm: (id) => apiRequest<Form>(`/forms/${id}`).then(withCertificates),
   createForm: (data) =>
     apiRequest<Form>('/forms', { method: 'POST', body: JSON.stringify(wireDraft(data)) }).then(adaptForm),
-  updateForm: (id, data) =>
-    apiRequest<Form>(`/forms/${id}`, { method: 'PATCH', body: JSON.stringify(wireDraft(data)) }).then(withCertificates),
+  updateForm: (id, data) => patchDraft(id, data),
   submitForm: (id, _revision, confirmed) =>
     apiRequest<Form>(`/forms/${id}/submit`, {
       method: 'POST', body: JSON.stringify({ confirm_completeness: confirmed }),
