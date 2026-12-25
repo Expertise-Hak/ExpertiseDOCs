@@ -15,16 +15,22 @@ npm run dev --prefix frontend
 
 ## Запуск с FastAPI
 
-Скопируйте `.env.example` в `.env` и заполните `POSTGRES_PASSWORD` и `SECRET_KEY` случайными значениями. Для пароля PostgreSQL используйте символы, допустимые в URL без экранирования, например результат `openssl rand -hex 24`.
+Скопируйте `.env.example` в `.env` и задайте отдельные случайные значения для `POSTGRES_PASSWORD`, `SECRET_KEY` и `FILES_API_KEY`, например с помощью `openssl rand -hex 24`. Для подключения к бакету Timeweb из SiriusDOCS перенесите `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY` и `S3_SECRET_KEY` из `SiriusDOCS/file_service/.env` в локальный `.env`. Если значения хранятся в исходном файле окружения, передавайте его вторым параметром `--env-file` при каждом запуске Compose с API.
 
 ```bash
-docker compose up -d --build --wait
+docker compose up -d --build --wait api
 ```
 
-- Фронтенд доступен на [localhost:3000](http://localhost:3000) и обращается к FastAPI через свой Nginx.
-- Бэкенд применяет ожидающие SQL-миграции перед запуском FastAPI. Через [Swagger UI](http://localhost:3000/docs) можно зарегистрировать автора запросом `POST /register`.
-- Для разработки с Vite используйте `VITE_USE_MOCK=false npm run dev --prefix frontend`. Адрес FastAPI при необходимости переопределяется через `VITE_API_PROXY_TARGET`.
-- Чистая база содержит начальные роли. Для работы мастера заявок загрузите утверждённые направления в справочник `fields`. [Покрытие сценариев по ролям](docs/migration.md#покрытие-сценариев).
+В [Swagger UI](http://localhost:8000/docs) откройте группу «Файлы» и введите `FILES_API_KEY` через **Authorize**. HTTP-клиент передаёт этот ключ в заголовке `X-Files-API-Key`. Ключ предназначен для доверенных клиентов и даёт доступ ко всем объектам API под префиксом `expertisedocs/files/`.
+
+| Метод и путь | Действие |
+|---|---|
+| `POST /files` | Принимает `multipart/form-data` с полем `file` до 30 МиБ и возвращает метаданные с UUID. |
+| `GET /files/{file_id}` | Возвращает содержимое файла с именем в заголовке `Content-Disposition`. |
+| `PUT /files/{file_id}` | Принимает новое поле `file`, заменяет содержимое, имя и MIME-тип с сохранением UUID и возвращает метаданные. |
+| `DELETE /files/{file_id}` | Удаляет файл и возвращает его UUID. |
+
+Бэкенд применяет SQL-миграции перед запуском и использует PostgreSQL для координации одновременных изменений файла. Старые прикладные маршруты удалены, поэтому сценарии React, которые обращаются к ним, доступны только в деморежиме.
 
 ## HTTPS
 
@@ -38,7 +44,7 @@ docker compose run --rm --entrypoint certbot certbot certonly \
   --email admin@example.org --agree-tos --no-eff-email --staging
 ```
 
-Подставьте свой домен и email. Вход в приложение проверяйте после переключения на HTTPS. После успешной проверки выпуска повторите выпуск с `--force-renewal` вместо `--staging`, установите `NGINX_CONF=templates` и пересоздайте внешний Nginx.
+Подставьте свой домен и email. После успешной проверки выпуска повторите выпуск с `--force-renewal` вместо `--staging`, установите `NGINX_CONF=templates` и пересоздайте внешний Nginx.
 
 ```bash
 docker compose up -d --force-recreate nginx
@@ -52,6 +58,9 @@ docker compose run --rm --entrypoint certbot certbot renew --dry-run
 ```bash
 npm run build --prefix frontend
 docker compose config --quiet
+cd backend
+python -m pip install -r requirements-test.txt
+python -m pytest -q
 ```
 
 Для запуска существующих браузерных проверок откройте деморежим в чистом профиле браузера. Например, выполните в консоли страницы:
