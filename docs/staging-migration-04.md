@@ -7,6 +7,105 @@
 Пользователям старого
 выпуска потребуется новый вход.
 
+## Исправление deploy `b2a33cb`
+
+По фактической read-only диагностике staging после двух попыток:
+
+- API уже работает из образа `...:b2a33cb`, но ledger содержит только `01_init.sql`, `02_init.sql`, `03_init.sql`;
+- `public.auth_sessions` и `public.ix_auth_sessions_user_expiry` отсутствуют;
+- в журнале systemd между сообщением «Обновление API и frontend» и пересозданием API/frontend не видно запуска контейнера `migrate`.
+
+Причина — установленный root-owned `scripts/deploy.sh` не соответствует
+релизу: он заменил контейнеры после удаления мигратора из API entrypoint, но
+не выполнил новый одноразовый сервис `migrate`. Проверка deployment script
+правильно остановила релиз, сохранив миграционный ledger. Повторные попытки
+сохранили данные и создали новые backup-файлы. Ручное изменение ledger или
+запуск SQL вручную не нужны.
+
+Перед повтором релиза администратор должен установить из проверенной ревизии
+новые `/usr/local/sbin/expertisedocs-staging-deploy`,
+`/etc/expertisedocs/staging/scripts/deploy.sh`, `docker-compose.yaml` и
+`docker-compose.deploy.yaml`. Root wrapper теперь прекращает запуск заранее,
+если доверенный deploy script не содержит вызов migration service или доверенный
+Compose не объявляет сервис `migrate`. Обновлённый deploy script запускает
+миграцию и сверяет полный ledger **до** обновления API/frontend; если мигратор
+не завершит 04, контейнеры приложения не будут заменены.
+
+Не заменяйте `.env`, `compose-project`, `.deploy`, тома PostgreSQL/uploads,
+сертификаты и Nginx-конфигурацию. Сохраните прежний wrapper, deploy script и
+Compose-файлы в закрытой root-only копии. Установку выполнять, только когда
+другой staging deployment не работает:
+
+```bash
+src=/root/ExpertiseDOCs
+trusted=/etc/expertisedocs/staging
+sha=b2a33cb0c26663575c75eae84dc59d6ddc2f3997
+required_fix=215a86e9eb38d80d074ce2a25c28948cc9d1e204
+set -euo pipefail
+umask 077
+
+# Выполняйте после публикации fix-ветки, но до её merge в dev, чтобы
+# следующий push сразу использовал обновлённый trusted mechanism.
+test -z "$(git -C "$src" status --porcelain)" || {
+  echo 'Source checkout не чистый; сначала разберите локальные изменения.' >&2
+  exit 1
+}
+git -C "$src" fetch origin fix/staging-migration-reconcile
+git -C "$src" switch --detach FETCH_HEAD
+git -C "$src" merge-base --is-ancestor "$required_fix" HEAD || {
+  echo 'Source checkout не содержит требуемый fix-коммит.' >&2
+  exit 1
+}
+test -f "$src/ops/staging/staging-deploy"
+grep -F 'compose run --rm --no-deps migrate' "$src/scripts/deploy.sh"
+
+if systemctl list-units --state=active --type=service --no-legend \
+    'expertisedocs-staging-*.service' | grep -q .; then
+  echo 'Есть активный staging deployment; дождитесь его завершения.' >&2
+  exit 1
+fi
+
+backup_dir=$(mktemp -d /root/expertisedocs-staging-trusted.XXXXXXXX)
+cp -a "$trusted/scripts/deploy.sh" "$trusted/docker-compose.yaml" \
+  "$trusted/docker-compose.deploy.yaml" "$backup_dir/"
+cp -a /usr/local/sbin/expertisedocs-staging-deploy "$backup_dir/"
+chmod 0700 "$backup_dir"
+
+install -o root -g root -m 0750 "$src/ops/staging/staging-deploy" \
+  /usr/local/sbin/expertisedocs-staging-deploy.new
+mv /usr/local/sbin/expertisedocs-staging-deploy.new \
+  /usr/local/sbin/expertisedocs-staging-deploy
+install -o root -g root -m 0700 "$src/scripts/deploy.sh" \
+  "$trusted/scripts/deploy.sh.new"
+mv "$trusted/scripts/deploy.sh.new" "$trusted/scripts/deploy.sh"
+for file in docker-compose.yaml docker-compose.deploy.yaml; do
+  install -o root -g root -m 0600 "$src/$file" "$trusted/$file.new"
+  mv "$trusted/$file.new" "$trusted/$file"
+done
+
+grep -F 'compose run --rm --no-deps migrate' "$trusted/scripts/deploy.sh"
+RELEASE_SHA="$sha" docker compose -f "$trusted/docker-compose.yaml" \
+  -f "$trusted/docker-compose.deploy.yaml" --profile web config --services
+```
+
+В выводе Compose должны присутствовать `db`, `migrate`, `api`, `frontend`,
+`nginx` и `certbot`. Сохраните путь `$backup_dir` для восстановления доверенных
+файлов при необходимости. `.env` не перезаписывается.
+
+После копирования проверьте вывод списка сервисов: в нём должен быть `migrate`.
+Затем повторно запустите только упавший job `deploy` для SHA
+`b2a33cb0c26663575c75eae84dc59d6ddc2f3997` из GitHub Actions. Не повторяйте
+job `publish`: оба образы для SHA уже опубликованы. Deploy-обёртка повторно
+проверит актуальность SHA ветки `dev`, сделает backup до миграции, применит
+04 идемпотентно и обновит `.deploy/releases` только после health/TLS и ledger
+проверок. `schema_migrations` руками не редактировать. Запускать старый SHA
+можно, только пока он остаётся актуальным tip `dev`; иначе проверка tip
+намеренно отклонит его.
+Если политика команды не позволяет повторно запускать job GitHub Actions,
+используйте штатный systemd запуск установленной root-owned обёртки по её
+локальному регламенту. Не вызывайте `scripts/deploy.sh` с `--rollback` для
+этого состояния: rollback не применяет отсутствующую миграцию.
+
 ## Доверенная конфигурация
 
 До первого автоматического развёртывания администратор обновляет
@@ -144,6 +243,55 @@ tar -tf "$backup_dir/uploads.tar" > /dev/null
 на рабочей БД и не исправляйте журнал вручную. После деплоя проверьте HTTPS,
 работу API, новый вход и выход на разрешённой тестовой учётной записи.
 В журнале миграция должна появиться ровно один раз.
+
+## Диагностика неудачного деплоя
+
+Если приложение уже Healthy, а deploy остановился на сравнении схемы, не
+повторяйте SQL вручную и не меняйте `schema_migrations`. Из административной
+root-сессии соберите только read-only состояние. Команды печатают SHA, имена
+миграций и наличие таблицы/индекса; `.env` и значения секретов не выводятся.
+
+```bash
+cd /etc/expertisedocs/staging
+set -euo pipefail
+umask 077
+read -r COMPOSE_PROJECT_NAME < compose-project
+read -r RELEASE_SHA backup_path < .deploy/attempt
+export COMPOSE_PROJECT_NAME RELEASE_SHA
+compose() {
+  docker compose -f docker-compose.yaml -f docker-compose.deploy.yaml --profile web "$@"
+}
+
+printf '%s\n' '--- deploy state ---'
+cat .deploy/attempt
+cat .deploy/releases 2>/dev/null || true
+printf '%s\n' '--- running API image ---'
+api_container=$(compose ps -q api)
+db_container=$(compose ps -q db)
+test -n "$api_container" && test -n "$db_container"
+docker inspect --format '{{.Config.Image}} {{.Image}}' "$api_container"
+target_image="ghcr.io/expertise-hak/expertisedocs-api:$RELEASE_SHA"
+docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$target_image"
+printf '%s\n' '--- target migration manifest ---'
+docker run --rm --pull=never --network none --entrypoint sh "$target_image" -ec \
+  'cd /app/migrations; for migration in *.sql; do sha256sum "$migration"; done'
+printf '%s\n' '--- database migration ledger and migration 04 objects ---'
+compose exec -T db sh -ec \
+  'exec psql -X -A -t -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT filename FROM public.schema_migrations ORDER BY filename COLLATE "C";
+SELECT to_regclass('public.auth_sessions'),
+       to_regclass('public.ix_auth_sessions_user_expiry');
+SQL
+printf '%s\n' '--- deploy service journal ---'
+journalctl -u "expertisedocs-staging-$RELEASE_SHA.service" --no-pager -n 200
+```
+
+Сверьте полный ledger с manifest: строки должны идти в том же порядке и
+содержать те же migration names. Для версии 04 отдельно ожидаются одна строка
+`04_auth_sessions.sql`, таблица `public.auth_sessions` и индекс
+`public.ix_auth_sessions_user_expiry`. Передавайте эти выводы для диагностики,
+предварительно удалив из journal любые локально добавленные секретные строки.
+Дамп базы и uploads не прикладывайте.
 
 ```bash
 compose exec -T db sh -ec   'exec psql -X -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'

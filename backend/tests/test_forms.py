@@ -19,6 +19,8 @@ def test_migrations_applied_exactly_once(db):
     expected = sorted(path.name for path in Path("migrations").glob("*.sql"))
     assert expected
     assert list(db.scalars(text("SELECT filename FROM schema_migrations ORDER BY filename"))) == expected
+    assert db.scalar(text("SELECT to_regclass('public.auth_sessions') IS NOT NULL")) is True
+    assert db.scalar(text("SELECT to_regclass('public.ix_auth_sessions_user_expiry') IS NOT NULL")) is True
     assert db.scalar(text("SELECT count(*) FROM roles WHERE code IN ('author', 'admin', 'IECC_secretary', 'expert')")) == 4
 
 
