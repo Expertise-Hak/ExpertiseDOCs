@@ -194,6 +194,23 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
     assert client.post(office_path + "/accept", headers=office).status_code == 409
     assert checked(client.post(office_path + "/accept", json=inspection, headers=office))["status"] == "accepted"
     assert client.post(office_path + "/accept", json=inspection, headers=office).status_code == 409
+    routing = office_path + "/route"
+    robot = Field(code="robot-test", name="Математическая робототехника")
+    disabled = Field(code="inactive-test", name="Закрыто", is_active=False)
+    db.add_all([robot, disabled])
+    db.commit()
+    accepted = checked(client.get(office_path, headers=office))
+    assert accepted["route"] is None
+    assert disabled.id not in [f["id"] for f in accepted["active_fields"]]
+    choice = dict(field_id=robot.id, event_id=accepted["event_id"])
+    assert client.post(routing, json=choice, headers=author).status_code == 403
+    assert client.post(routing, json={**choice, "field_id": disabled.id}, headers=office).status_code == 422
+    routed = checked(client.post(routing, json=choice, headers=office))
+    assert routed["route"] == "А" and routed["field_id"] == robot.id
+    assert client.post(routing, json=choice, headers=office).status_code == 409
+    choice = dict(field_id=field.id, event_id=routed["event_id"])
+    assert checked(client.post(routing, json=choice, headers=office))["route"] == "Б"
+    assert checked(client.get(office_path, headers=office))["field_id"] == field.id
     assert client.post(office_path + "/assign", json={"expert_ids": [0]}, headers=office).status_code == 422
     assert checked(client.post(office_path + "/assign", json={"expert_ids": [expert.id]},
                                headers=office))["assigned_expert_ids"] == [expert.id]
