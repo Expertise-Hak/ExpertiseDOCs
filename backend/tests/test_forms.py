@@ -22,6 +22,21 @@ def test_migrations_applied_exactly_once(db):
     assert db.scalar(text("SELECT count(*) FROM roles WHERE code IN ('author', 'admin', 'IECC_secretary', 'expert')")) == 4
 
 
+def test_api_database_role_is_not_a_schema_owner(db):
+    privileges = db.execute(text("""
+        SELECT (SELECT rol.rolsuper FROM pg_roles AS rol WHERE rol.rolname = 'expertisedocs_migrator'),
+               has_schema_privilege('expertisedocs_migrator', 'public', 'CREATE'),
+               role.rolsuper,
+               has_schema_privilege(current_user, 'public', 'CREATE'),
+               has_table_privilege(current_user, 'public.users', 'SELECT'),
+               has_table_privilege(current_user, 'public.schema_migrations', 'SELECT'),
+               has_table_privilege(current_user, 'public.schema_migrations', 'INSERT')
+        FROM pg_roles AS role
+        WHERE role.rolname = current_user
+    """)).one()
+    assert privileges == (False, True, False, False, True, True, False)
+
+
 @pytest.mark.parametrize("data", [
     {"print_sheets": 0}, {"print_sheets": "1.001"}, {"publication_date": "2026-02-30"},
     {"title": "a" * 1001}, {"file_ids": [0]},

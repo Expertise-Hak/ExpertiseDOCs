@@ -8,10 +8,14 @@ mkdir -p "$reports"
 run_dir=$(mktemp -d)
 env_file="$run_dir/compose.env"
 project="expertise-test-$(openssl rand -hex 8)"
+export LOCAL_API_IMAGE="$project-api:local"
 
 export POSTGRES_USER=postgres POSTGRES_DB=expertise_test
-export POSTGRES_PASSWORD SECRET_KEY
+export MIGRATION_DB_USER=expertisedocs_migrator API_DB_USER=expertisedocs_app
+export POSTGRES_PASSWORD MIGRATION_DB_PASSWORD API_DB_PASSWORD SECRET_KEY
 POSTGRES_PASSWORD=$(openssl rand -hex 32)
+MIGRATION_DB_PASSWORD=$(openssl rand -hex 32)
+API_DB_PASSWORD=$(openssl rand -hex 32)
 SECRET_KEY=$(openssl rand -hex 32)
 export S3_BUCKET= S3_ACCESS_KEY= S3_SECRET_KEY=
 export DB_PORT_PUBLISHED=0 BACKEND_PORT_PUBLISHED=0 FRONTEND_PORT_PUBLISHED=0
@@ -41,7 +45,17 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 compose config --quiet
-compose up --build --wait --wait-timeout 120 db api frontend 2>&1 | tee "$reports/compose-start.log"
+compose build api frontend 2>&1 | tee "$reports/compose-start.log"
+compose up --wait --wait-timeout 120 db api frontend 2>&1 | tee -a "$reports/compose-start.log"
+api_uid=$(compose exec -T api id -u)
+[[ "$api_uid" == 10001 ]] || { printf 'API must run as UID 10001, got %s\n' "$api_uid" >&2; exit 1; }
+migrate_container=$(compose ps -aq migrate)
+api_container=$(compose ps -q api)
+[[ -n "$migrate_container" && -n "$api_container" ]] || { printf '%s\n' 'Migration/API containers are missing' >&2; exit 1; }
+migrate_image=$(docker container inspect --format '{{.Image}}' "$migrate_container")
+api_image=$(docker container inspect --format '{{.Image}}' "$api_container")
+[[ "$migrate_image" == "$api_image" ]] || { printf '%s\n' 'Migration and API must use the same tested image' >&2; exit 1; }
+compose exec -T api python -c 'from pathlib import Path; p=Path("/app/storage/.permission-check"); p.write_text("ok"); p.unlink()'
 api_url="http://$(compose port api 8000)"
 web_url="http://$(compose port frontend 80)"
 curl -fsS -o /dev/null "$api_url/openapi.json"
@@ -50,10 +64,12 @@ curl -fsS -o /dev/null "$web_url/openapi.json"
 
 failed=0
 compose run --rm --no-deps -T \
+  --user 0:0 \
+  --entrypoint sh \
   -v "$root/backend/tests:/app/tests:ro" \
   -v "$root/backend/requirements-test.txt:/app/requirements-test.txt:ro" \
   -v "$reports:/test-results" \
-  api sh -ec 'python -m pip install -r requirements-test.txt &&
+  api -ec 'python -m pip install -r requirements-test.txt &&
     python -m pytest tests -ra --junitxml=/test-results/pytest.xml' 2>&1 |
   tee "$reports/pytest.log" || failed=1
 

@@ -3,6 +3,7 @@ from contextlib import closing
 from pathlib import Path
 
 import psycopg2
+from psycopg2 import sql
 
 MIGRATIONS = Path(__file__).with_name("migrations")
 
@@ -84,6 +85,14 @@ def migrate():
             with connection, connection.cursor() as cursor:
                 cursor.execute(migration.read_text(encoding="utf-8"))
                 cursor.execute("INSERT INTO schema_migrations (filename) VALUES (%s)", (migration.name,))
+
+        api_user = os.getenv("API_DB_USER")
+        if api_user:
+            with connection, connection.cursor() as cursor:
+                cursor.execute(sql.SQL(
+                    "REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER "
+                    "ON TABLE public.schema_migrations FROM {}"
+                ).format(sql.Identifier(api_user)))
 
 
 if __name__ == "__main__":

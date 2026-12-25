@@ -1,8 +1,11 @@
-# Staging. Переход на серверные сессии
+# Staging. Переход на серверные сессии и ограниченную роль БД
 
 Миграция 04 добавляет таблицу сессий и индекс, сохраняя строки пользователей
-и заявок. API применяет её при запуске в одной транзакции с записью в
-`schema_migrations`. Пользователям старого выпуска потребуется новый вход.
+и заявок. Сервис `migrate` применяет её в одной транзакции с записью в
+`schema_migrations`. FastAPI подключается к PostgreSQL ограниченной DML-ролью;
+миграции запускает отдельный одноразовый контейнер с отдельной DDL-ролью.
+Пользователям старого
+выпуска потребуется новый вход.
 
 ## Доверенная конфигурация
 
@@ -12,14 +15,69 @@
 
 | Файл в доверенном каталоге | Изменение |
 |---|---|
-| `docker-compose.yaml` | `FORWARDED_ALLOW_IPS` по умолчанию доверяет loopback. Если API нужны IP клиента и исходная схема, разрешите только точные IP фактических доверенных прокси и проверьте HTTPS и перенаправления. |
+| `docker-compose.yaml` | Добавляет отдельный сервис `migrate`, runtime-переменные `API_DB_USER` и `API_DB_PASSWORD`, инициализацию роли для новой БД и убирает миграции из API entrypoint. Если API нужны IP клиента и исходная схема, задайте точные доверенные proxy IP в `FORWARDED_ALLOW_IPS`. |
+| `.env` | Добавьте отдельные `MIGRATION_DB_USER`, `MIGRATION_DB_PASSWORD`, `API_DB_USER` и `API_DB_PASSWORD`. Не меняйте текущие `POSTGRES_PASSWORD` и другие секреты. |
+| `backend/db-init/10-runtime-role.sh` | Настраивает DML-роль при инициализации пустого PostgreSQL volume; для существующей БД выполните разовую SQL-процедуру ниже. |
+| `backend/Dockerfile`, `backend/entrypoint.sh`, `backend/migrate.py` | API работает как UID 10001; DDL выполняет одноразовый контейнер с ролью `expertisedocs_migrator`, без superuser. |
 | `nginx/templates/default.conf.template` | Внешний HTTPS-шаблон проксирует `/logout` в API. |
 | `nginx/bootstrap/default.conf.template` | То же правило для профиля первичной настройки. |
 
-Обновите оба шаблона, включая выбранный через `NGINX_CONF`. Внутренний
-Nginx и миграция поставляются в образах. Доверенные `scripts/deploy.sh`,
-overlay и SSH-обёртка в этом выпуске прежние. Сохраните локальные настройки,
-`.env`, имя Compose-проекта, сертификаты и тома.
+Обновите оба шаблона, включая выбранный через `NGINX_CONF`. Сохраните имя
+Compose-проекта, HTTPS и тома. Перед первым деплоем роли приложения
+администратор вручную создаёт их на существующей БД; PostgreSQL volume не
+пересоздаётся.
+
+## Роли PostgreSQL
+
+Сгенерируйте два разных пароля `MIGRATION_DB_PASSWORD` и `API_DB_PASSWORD`.
+Сохраните их только в `/etc/expertisedocs/staging/.env` с правами `0600`.
+Административный пароль PostgreSQL не меняйте. Добавьте в `.env`:
+
+```dotenv
+MIGRATION_DB_USER=expertisedocs_migrator
+MIGRATION_DB_PASSWORD=<отдельный случайный hex-пароль>
+API_DB_USER=expertisedocs_app
+API_DB_PASSWORD=<отдельный случайный hex-пароль>
+```
+
+Для существующего staging volume init-скрипт автоматически не запускается.
+Выполните разовую настройку в текущей БД через интерактивный `psql`. Подставьте
+фактические имя базы и пользователя из существующего Compose; оба новых пароля
+вводите в ответ на `\password`, не помещая их в SQL или командную строку.
+
+```sql
+CREATE ROLE expertisedocs_migrator LOGIN;
+\password expertisedocs_migrator
+CREATE ROLE expertisedocs_app LOGIN;
+\password expertisedocs_app
+ALTER DATABASE auth_db OWNER TO expertisedocs_migrator;
+REASSIGN OWNED BY postgres TO expertisedocs_migrator;
+ALTER SCHEMA public OWNER TO expertisedocs_migrator;
+GRANT CONNECT ON DATABASE auth_db TO expertisedocs_app;
+GRANT CONNECT ON DATABASE auth_db TO expertisedocs_migrator;
+GRANT USAGE ON SCHEMA public TO expertisedocs_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO expertisedocs_app;
+GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO expertisedocs_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE expertisedocs_migrator IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO expertisedocs_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE expertisedocs_migrator IN SCHEMA public
+  GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO expertisedocs_app;
+```
+
+Перед `REASSIGN OWNED` убедитесь, что `POSTGRES_DB` выделена только этому
+приложению: команда передаёт владельцу миграций все объекты текущего владельца
+в этой базе. Подставьте фактические `POSTGRES_DB` и `POSTGRES_USER` вместо
+`auth_db` и `postgres`. Миграционный контейнер оставит application role только `SELECT` на
+`schema_migrations`. Runtime API получает права DML на бизнес-таблицы, но не
+`CREATE`, владение схемой или `SUPERUSER`. Роль миграций владеет БД, схемой и
+объектами приложения, но не является `SUPERUSER`. Административные credentials
+остаются у PostgreSQL и не передаются ни API, ни миграционному контейнеру.
+Проверьте синтаксис Compose и только затем разрешайте автоматический deploy:
+
+```bash
+cd /etc/expertisedocs/staging
+docker compose -f docker-compose.yaml -f docker-compose.deploy.yaml --profile web config --quiet
+```
 
 В административной оболочке Bash используйте действующий проект и его
 текущий полный SHA. После проверки обычный reload недостаточен. Для
@@ -45,7 +103,7 @@ compose exec -T nginx nginx -t
 
 ## Резервная копия до миграции
 
-Deployment script создаёт `pg_dump -Fc` до запуска нового API, когда
+Deployment script создаёт `pg_dump -Fc` до запуска migration-контейнера, когда
 обнаруживает новую миграцию. Он сверяет оглавление архива через
 `pg_restore --list` и сохраняет файл в `.deploy/backups/`. Проверка
 оглавления не заменяет пробное восстановление.
@@ -82,7 +140,7 @@ tar -tf "$backup_dir/uploads.tar" > /dev/null
 ## Применение и критерии успеха
 
 Используйте обычный доверенный деплой с полным SHA целевого образа.
-Миграция выполняется через entrypoint API. Не запускайте файл SQL отдельно
+Миграция выполняется отдельным сервисом `migrate` до замены API. Не запускайте файл SQL отдельно
 на рабочей БД и не исправляйте журнал вручную. После деплоя проверьте HTTPS,
 работу API, новый вход и выход на разрешённой тестовой учётной записи.
 В журнале миграция должна появиться ровно один раз.
