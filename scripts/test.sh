@@ -100,6 +100,9 @@ restored_history=$(db_query_for "$restore_db" "SELECT count(*) FROM public.schem
   WHERE filename IN ('07_author_details.sql', '08_submission_history.sql')
     AND to_regclass('public.form_author_details') IS NOT NULL AND to_regclass('public.form_submissions') IS NOT NULL")
 [[ "$restored_history" == 2 ]] || { printf '%s\n' 'Restored backup is missing author data or history' >&2; exit 1; }
+restored_opinions=$(db_query_for "$restore_db" "SELECT count(*) FROM public.schema_migrations
+  WHERE filename = '09_opinion_records.sql' AND to_regclass('public.one_confirmed_opinion') IS NOT NULL")
+[[ "$restored_opinions" == 1 ]] || { printf '%s\n' 'Restored backup is missing opinion history' >&2; exit 1; }
 api_url="http://$(compose port api 8000)"
 web_url="http://$(compose port frontend 80)"
 curl -fsS -o /dev/null "$api_url/openapi.json"
