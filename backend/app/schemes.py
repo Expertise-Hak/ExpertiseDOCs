@@ -56,6 +56,10 @@ class FieldCreate(BaseModel):
         return value
 
 
+class FieldExpertUpdate(BaseModel):
+    enabled: StrictBool
+
+
 class FieldUpdate(BaseModel):
     is_active: StrictBool
 
@@ -265,6 +269,13 @@ class IntakeCheck(BaseModel):
     note: str = Field(default="", max_length=4000)
 
 
+class StartReview(AssignExperts):
+    field_id: int = Field(gt=0, strict=True)
+    event_id: int = Field(gt=0, strict=True)
+    chair_id: int = Field(gt=0, strict=True)
+    inspection: IntakeCheck | None = None
+
+
 class RouteSelection(BaseModel):
     field_id: int = Field(gt=0)
     event_id: int = Field(gt=0)
@@ -281,6 +292,7 @@ class SecretaryCard(FormResponse):
     opinions: list[dict] = Field(default_factory=list)
     conclusion_drafts: list[dict] = Field(default_factory=list)
     selection: dict | None = None
+    group_preview: dict | None = None
     assigned_group: list[dict] = Field(default_factory=list)
     route: str | None
     event_id: int | None

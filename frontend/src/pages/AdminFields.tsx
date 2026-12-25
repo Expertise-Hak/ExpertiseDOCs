@@ -2,6 +2,49 @@ import { useEffect, useRef, useState } from 'react';
 import { apiRequest } from '../api/client';
 
 interface Direction { id: number; name: string; is_active: boolean }
+interface Specialist { id: number; name: string; subdivision: string; enabled: boolean; available: boolean; chair: boolean }
+
+function Specialists({ field }: { field: Direction }) {
+  const [people, setPeople] = useState<Specialist[]>([]);
+  const [search, setSearch] = useState('');
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState('');
+  const endpoint = '/admin/fields/' + field.id + '/experts';
+  useEffect(() => {
+    const controller = new AbortController();
+    apiRequest<Specialist[]>(endpoint, { signal: controller.signal, cache: 'no-store' })
+      .then(setPeople).catch(e => { if (!controller.signal.aborted) setError(e.message); })
+      .finally(() => { if (!controller.signal.aborted) setBusy(false); });
+    return () => controller.abort();
+  }, [endpoint]);
+  async function change(person: Specialist) {
+    if (busy || !confirm((person.enabled ? 'Исключить из направления' : 'Добавить в направление') +
+      ' «' + field.name + '» — ' + person.name + '? Уже назначенные группы сохранятся.')) return;
+    setBusy(true); setError('');
+    try {
+      const result = await apiRequest<Pick<Specialist, 'id' | 'enabled'>>(endpoint + '/' + person.id,
+        { method: 'PUT', body: JSON.stringify({ enabled: !person.enabled }) });
+      if (result.id !== person.id || result.enabled !== !person.enabled) throw Error('Обновите список экспертов');
+      setPeople(old => old.map(item => item.id === person.id ? { ...item, enabled: result.enabled } : item));
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+  const eligible = people.filter(p => p.enabled && p.available);
+  const visible = people.filter(p => (p.name + ' ' + p.subdivision).toLowerCase().includes(search.trim().toLowerCase()));
+  return <section className="specialists" aria-label={'Эксперты направления ' + field.name}>
+    <h3>Эксперты направления</h3>
+    <p aria-live="polite">Доступно для назначения · {eligible.length} &nbsp; С правом председательства · {eligible.filter(p => p.chair).length}</p>
+    <label className="form-row">Поиск по ФИО или подразделению<input type="search" value={search} onChange={e => setSearch(e.target.value)} /></label>
+    {busy && <p role="status">Обработка…</p>}
+    {error && <p role="alert" className="error">{error}</p>}
+    {!busy && !error && !visible.length && <p>{search ? 'Никого не нашли' : 'Нет активных профилей экспертов'}</p>}
+    {visible.map(person => <label key={person.id} className="sec-check">
+      <input type="checkbox" checked={person.enabled} disabled={busy} onChange={() => change(person)} />
+      <span>{person.name}<small>{person.subdivision}{person.chair && ' · Может быть председателем'}{!person.available && ' · Недоступен'}</small></span>
+    </label>)}
+  </section>;
+}
+
 export function AdminFields() {
   const [rows, setRows] = useState<Direction[]>([]);
   const [name, setName] = useState('');
@@ -10,6 +53,7 @@ export function AdminFields() {
   const [notice, setNotice] = useState('');
   const [search, setSearch] = useState('');
   const [showInactive, setShowInactive] = useState(false);
+  const [expanded, setExpanded] = useState<number>();
   const [changing, setChanging] = useState<number>();
   const visible = rows.filter(f => (showInactive || f.is_active) && f.name.toLocaleLowerCase('ru').includes(search.trim().toLocaleLowerCase('ru')));
   const pending = useRef(false);
@@ -43,6 +87,7 @@ export function AdminFields() {
         method: 'PATCH', body: JSON.stringify({ is_active: !field.is_active }),
       });
       if (updated.id !== field.id || updated.is_active !== !field.is_active) throw Error('Сервер не подтвердил изменение направления');
+      setExpanded(undefined);
       setRows(old => old.map(row => row.id === updated.id ? updated : row));
       setNotice('Направление «' + updated.name + '» ' + (updated.is_active ? 'восстановлено' : 'отключено'));
     } catch (e) { setError((e as Error).message); }
@@ -71,9 +116,12 @@ export function AdminFields() {
     <ul className="directory-list">{visible.map(f => <li key={f.id} className={f.is_active ? '' : 'is-inactive'}>
       <strong>{f.name}</strong>
       <span className={'status-badge ' + (f.is_active ? 'tone-success' : 'tone-neutral')}>{f.is_active ? 'Доступно в заявках' : 'Отключено'}</span>
+      {f.is_active && <button className="save-draft-button" aria-expanded={expanded === f.id}
+        onClick={() => setExpanded(expanded === f.id ? undefined : f.id)}>Эксперты</button>}
       <button type="button" className={f.is_active ? 'withdraw-button' : 'save-draft-button'} disabled={busy}
         aria-label={(f.is_active ? 'Отключить направление: ' : 'Восстановить направление: ') + f.name}
         onClick={() => toggle(f)}>{changing === f.id ? 'Сохранение…' : f.is_active ? 'Отключить' : 'Восстановить'}</button>
+      {f.is_active && expanded === f.id && <Specialists field={f} />}
     </li>)}</ul>
     {!!rows.length && !visible.length && <p className="empty-state">{search ? 'Направления не найдены. Измените запрос.' : 'Нет активных направлений. Добавьте новое или покажите отключённые, чтобы восстановить направление.'}</p>}
   </section>;

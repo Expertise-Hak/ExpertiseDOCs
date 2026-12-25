@@ -109,6 +109,7 @@ export interface Form {
   field_id: number | null;
   field_name: string | null;
   assigned_group?: { id: number; name: string; chair: boolean; completed: boolean }[];
+  group_preview?: NonNullable<Form['selection']> & { route: 'А' | 'Б' };
   selection?: {
     minimum: number;
     quorum: number;

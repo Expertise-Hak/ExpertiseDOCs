@@ -74,3 +74,10 @@
   .directory-list li strong { flex-basis: 100%; }
   .directory-list li > button { min-width: auto; }
 }
+
+.specialists { flex: 1 1 100%; min-width: 0; background: var(--bg); padding: 18px; border-radius: 12px; }
+.specialists .form-row, .specialists p { margin-block: 12px; }
+.specialists .sec-check { border-top: 1px solid var(--border); padding-block: 12px; }
+.specialists small { display: block; color: var(--text-muted); margin-top: 3px; }
+.admin .directory-list .withdraw-button { color: var(--danger); background: transparent; border-color: transparent; }
+.admin .directory-list .withdraw-button:hover { background: var(--status-error-bg); }

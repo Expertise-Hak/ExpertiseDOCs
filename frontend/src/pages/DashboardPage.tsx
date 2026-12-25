@@ -16,6 +16,18 @@ interface Props {
   onLogout?: () => void;
 }
 
+function NavigationIcon({ label }: { label: string }) {
+  const paths: Record<string, string> = {
+    'Пользователи': 'M15 20v-2a5 5 0 0 0-5-5H8a5 5 0 0 0-5 5v2 M9 10a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7 M16 4a3 3 0 0 1 0 6 M17 13a5 5 0 0 1 4 5v2',
+    'Направления': 'M12 3 2 8l10 5 10-5-10-5ZM2 12l10 5 10-5M2 16l10 5 10-5',
+    'Председатели': 'M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5l-8-3ZM8 12l3 3 5-6',
+  };
+  return <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+    <path d={paths[label] ?? 'M5 3h10l4 4v14H5z M9 11h6 M9 15h6 M14 3v5h5'} />
+  </svg>;
+}
+
 export function DashboardPage({ items = [], busy, chair, onLogout }: Props) {
   const { user, signOut } = useAuth();
   const drawer = useRef<HTMLDialogElement>(null);
@@ -44,7 +56,7 @@ export function DashboardPage({ items = [], busy, chair, onLogout }: Props) {
         drawer.current?.close();
         item.action();
         window.scrollTo(0, 0);
-      }}>{item.label}</button>)}
+      }}><NavigationIcon label={item.label} />{item.label}</button>)}
   </nav>;
 
   return <div className="dashboard">

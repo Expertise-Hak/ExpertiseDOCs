@@ -27,6 +27,10 @@ test('directions support cancel, error, disable and restore without losing old r
     else if (path === '/me') data = { id: 7, full_name: 'Администратор', email: 'admin@example.test', role: 'admin' };
     else if (path === '/admin/users' || path === '/admin/chairs') data = [];
     else if (path === '/admin/fields') data = [{ id: 1, name: 'Биология', is_active: active }];
+    else if (path === '/admin/fields/1/experts') data = [
+      { id: 8, name: 'Эксперт по биологии', subdivision: 'Институт', enabled: false, available: true, chair: true }];
+    else if (path === '/admin/fields/1/experts/8' && handler.request().method() === 'PUT')
+      data = { id: 8, enabled: handler.request().postDataJSON().enabled };
     else if (path === '/admin/fields/1') {
       mutations++;
       if (fail) { await handler.fulfill({ status: 409, json: { detail: 'Изменение не сохранено' } }); return; }
@@ -63,4 +67,11 @@ test('directions support cancel, error, disable and restore without losing old r
   await restore.click();
   await expect(disable).toBeVisible();
   expect(active).toBe(true);
+  await page.getByRole('button', { name: 'Эксперты', exact: true }).click();
+  const specialist = page.getByRole('checkbox', { name: /Эксперт по биологии/ });
+  await specialist.click();
+  await expect(specialist).toBeChecked();
+  await expect(specialist).toBeEnabled();
+  await expect(page.getByText(/С правом председательства · 1/)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 });

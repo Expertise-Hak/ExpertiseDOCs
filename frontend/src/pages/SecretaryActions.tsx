@@ -10,7 +10,7 @@ import { USE_MOCK } from '../api/client';
 import { templates } from '../api/directory';
 import { MOCK_FIELDS } from '../api/mock';
 import type { Form } from '../types';
-import type { Command } from '../api/secretary.interface';
+import type { CheckInput, Command } from '../api/secretary.interface';
 
 export interface ActionProps {
   f: Form;
@@ -77,7 +77,7 @@ export function ConclusionDraft({ form, reload }: { form: Form; reload: () => vo
   </section>;
 }
 
-export function Inspection({ f, run }: ActionProps) {
+export function Inspection({ f, run, documents }: ActionProps & { documents?: React.ReactNode }) {
   const prior = last(f.office?.checks);
   const saved = prior?.version === f.version ? prior : undefined;
   const [marks, setMarks] = useState(saved?.marks ?? {});
@@ -95,8 +95,13 @@ export function Inspection({ f, run }: ActionProps) {
   const issue = USE_MOCK ? acceptanceError(f, { marks, version: f.version ?? 0 })
     : !cert?.signed_at || !cert.scan ? 'Нужны подписанная справка и скан'
     : items.some(([key]) => !marks[key]) ? 'Завершите проверку комплекта' : '';
+  const preview = !USE_MOCK && f.status !== 'accepted' && f.group_preview;
+  const ReturnPanel = preview ? 'details' : 'section';
   return <>
-    {(USE_MOCK || (f.revision && cert && f.status !== 'accepted')) && <section className="request-card">
+    {preview && <CommissionSelection f={f} run={run} inspection={inspection}
+      blocked={!f.revision || !cert ? 'Нет актуальной подачи со справкой' : issue} />}
+    {documents}
+    {(USE_MOCK || (f.revision && cert && f.status !== 'accepted')) && <section className="request-card" id="intake-check" tabIndex={-1}>
       <h2>Проверка комплекта · v{f.version}</h2>
       {!USE_MOCK && <div className="intake-progress">
         <progress aria-label="Проверено пунктов" max={items.length} value={items.filter(([key]) => marks[key]).length} />
@@ -115,13 +120,15 @@ export function Inspection({ f, run }: ActionProps) {
       <div className="request-actions">
         <button className="save-draft-button" disabled={!dirty}
           onClick={() => run({ kind: 'check', ...inspection })}>Сохранить проверку</button>
-        <button className="new-request-button" disabled={!!issue} aria-describedby={issue ? issueId : undefined}
-          onClick={() => run({ kind: 'accept', inspection: dirty || !USE_MOCK ? inspection : undefined }, 'Принять проверенную заявку №' + f.id + '?')}>Принять заявку</button>
+        {preview && <button className="new-request-button" disabled={!!issue}
+          onClick={() => document.getElementById('commission-title')?.focus()}>К назначению группы ↑</button>}
+        <button className={preview ? 'back-button' : 'new-request-button'} disabled={!!issue} aria-describedby={issue ? issueId : undefined}
+          onClick={() => run({ kind: 'accept', inspection: dirty || !USE_MOCK ? inspection : undefined }, 'Принять проверенную заявку №' + f.id + '?')}>{preview ? 'Принять без назначения' : 'Принять заявку'}</button>
       </div>
       {issue && <small id={issueId} role="status" className="hint-text">{issue}</small>}
     </section>}
-    <section className="request-card">
-      <h2>Возврат автору</h2>
+    <ReturnPanel className="request-card intake-return">
+      {preview ? <summary>Возврат автору</summary> : <h2>Возврат автору</h2>}
       <label className="form-row">Причина возврата *
         {!USE_MOCK ? <textarea required {...reasonField.props} minLength={3} maxLength={4000} value={reason} onChange={e => setReason(e.target.value)} /> :
         <select required value={reason} onChange={e => setReason(e.target.value)}>
@@ -135,12 +142,13 @@ export function Inspection({ f, run }: ActionProps) {
       {!USE_MOCK && reasonField.hint}
       <button className="withdraw-button" disabled={!reason || (!USE_MOCK && reason.trim().length < 3)}
         onClick={() => run({ kind: 'return', reason, note: comment }, 'Вернуть автору с причиной «' + reason + '»?')}>Вернуть на доработку</button>
-    </section>
+    </ReturnPanel>
   </>;
 }
 
-function CommissionSelection({ f, run }: ActionProps) {
-  const { minimum, quorum, candidates } = f.selection!;
+function CommissionSelection({ f, run, inspection, blocked }: ActionProps & { inspection?: CheckInput; blocked?: string }) {
+  const { minimum, quorum, candidates } = (f.selection ?? f.group_preview)!;
+  const start = f.group_preview && f.field_id ? { fieldId: f.field_id, inspection } : undefined;
   const [chair, setChair] = useState(0);
   const chairInputId = useId();
   const [members, setMembers] = useState<number[]>([]);
@@ -148,21 +156,30 @@ function CommissionSelection({ f, run }: ActionProps) {
   const chosen = candidates.filter(c => members.includes(c.id));
   const chairs = chosen.filter(c => c.chair);
   const visible = candidates.filter(c => c.name.toLocaleLowerCase('ru').includes(search.trim().toLocaleLowerCase('ru')));
-  const issue = !candidates.length ? 'Нет доступных экспертов по этому направлению. Проверьте профили и доступность экспертов.' :
+  const issue = !candidates.length ? 'Нет подходящих экспертов. Попросите администратора проверить раздел «Направления → Эксперты».' :
     !candidates.some(c => c.chair) ? 'Нет эксперта с полномочиями председателя. Администратор может выдать полномочия в разделе «Председатели».' :
     candidates.length < minimum ? 'Недостаточно доступных экспертов по направлению. Обратитесь к администратору.' :
+    chosen.length !== members.length || (chair && !chairs.some(c => c.id === chair)) ? 'Состав изменился. Обновите заявку и выберите группу заново.' :
     members.length < minimum ? 'Добавьте ещё экспертов: ' + (minimum - members.length) :
     !chairs.length ? 'Добавьте эксперта с правом председательства.' :
     !chair ? 'Выберите председателя экспертной группы.' :
     !f.event_id ? 'Обновите заявку перед назначением.' : '';
+  const confirmation = [
+    inspection && 'Принять заявку №' + f.id,
+    start && 'Подтвердить направление «' + f.field_name + '»',
+    'Назначить группу — ' + chosen.map(c => c.name).join(', '),
+    'Председатель — ' + chosen.find(c => c.id === chair)?.name,
+    'Экспертам откроется доступ к материалам. Продолжить?',
+  ].filter(Boolean).join('\n');
   function toggle(id: number) {
     setMembers(old => old.includes(id) ? old.filter(member => member !== id) : [...old, id]);
     if (chair === id) setChair(0);
   }
   return <section className="request-card commission-card" aria-labelledby="commission-title">
-    <div className="workspace-section-heading"><div><p className="workspace-eyebrow">Шаг 2</p>
-      <h2 id="commission-title">Назначение экспертной группы</h2></div>
-      </div>
+    <div className="workspace-section-heading">
+      <h2 id="commission-title" tabIndex={-1}>Назначение экспертной группы</h2>
+      {f.group_preview && <span className="status-badge tone-info">{f.field_name} · маршрут {f.group_preview.route}</span>}
+    </div>
     <p className="hint-text">Выберите экспертов, затем назначьте одного из них председателем.</p>
     <div className="commission-layout">
       <div className="commission-candidates">
@@ -172,7 +189,8 @@ function CommissionSelection({ f, run }: ActionProps) {
         <p className="hint-text">Найдено {visible.length} из {candidates.length}</p>
         <div className="commission-options">{visible.map(c => <label key={c.id} className={'commission-option' + (members.includes(c.id) ? ' is-selected' : '')}>
           <input type="checkbox" checked={members.includes(c.id)} onChange={() => toggle(c.id)} />
-          <span><strong>{c.name}</strong><small>{c.chair ? 'Может быть председателем' : 'Эксперт'}{c.substitute ? ' · замещающий эксперт' : ''}</small></span>
+          <span className="candidate-name"><span aria-hidden="true" className="candidate-avatar">{c.name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('')}</span>
+            <strong>{c.name}</strong><small>{c.chair ? 'Может быть председателем' : 'Эксперт'}{c.substitute ? ' · замещающий эксперт' : ''}</small></span>
           {c.load != null && <small className="candidate-load">Активных назначений · {c.load}</small>}
         </label>)}</div>
         {!visible.length && <p className="empty-state">{search ? 'Эксперты не найдены. Измените поисковый запрос.' : 'Доступных экспертов пока нет.'}</p>}
@@ -190,10 +208,14 @@ function CommissionSelection({ f, run }: ActionProps) {
             {chairs.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
         </div>
-        <p className="hint-text" role="status">{issue || 'Группа готова к назначению. Эксперты получат доступ к материалам заявки.'}</p>
-        <button className="new-request-button" disabled={!!issue || !f.event_id}
-          onClick={() => run({ kind: 'team', members, chair, limits: { minimum, quorum }, eventId: f.event_id },
-            'Назначить экспертную группу: ' + chosen.map(c => c.name).join(', ') + '? Председатель: ' + chosen.find(c => c.id === chair)?.name + '. Экспертам откроется доступ к материалам.')}>Назначить экспертную группу</button>
+        {inspection && <button className="check-link" disabled={!f.revision || !f.certificates?.length}
+          onClick={() => document.getElementById('intake-check')?.focus()}>
+          {blocked ? 'Проверить документы ↓' : '✓ Комплект проверен'}
+        </button>}
+        <p className="hint-text" role="status">{issue || blocked || 'Группа готова к назначению. Эксперты получат доступ к материалам заявки.'}</p>
+        <button className="new-request-button" disabled={!!issue || !!blocked || !f.event_id}
+          onClick={() => run({ kind: 'team', start, members, chair, limits: { minimum, quorum }, eventId: f.event_id },
+            confirmation)}>{inspection ? 'Принять и назначить группу' : 'Назначить экспертную группу'}</button>
       </aside>
     </div>
   </section>;
@@ -228,7 +250,9 @@ export function RouteSelection({ f, run }: ActionProps) {
       {!fields.length && <p role="status">Нет действующих направлений. Администратору нужно добавить или восстановить направление.</p>}
     </section>}
     {route && f.selection && <div hidden={!confirmed || editing}><CommissionSelection key={f.field_id + '-' + f.event_id} f={f} run={run} /></div>}
-    {(!confirmed || !f.selection) && <section className="request-card commission-locked"><p className="workspace-eyebrow">Шаг 2</p><h2>Назначение экспертной группы</h2>
+    {f.group_preview && id === f.field_id
+      ? <CommissionSelection f={f} run={run} />
+      : (!confirmed || !f.selection) && <section className="request-card commission-locked"><p className="workspace-eyebrow">Шаг 2</p><h2>Назначение экспертной группы</h2>
         <p className="hint-text">{confirmed ? 'Список кандидатов недоступен. Обновите карточку заявки.' : 'Подтвердите направление, чтобы увидеть подходящих экспертов и выбрать председателя.'}</p></section>}
   </div>;
 }
