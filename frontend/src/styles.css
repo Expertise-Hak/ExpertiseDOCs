@@ -372,7 +372,8 @@ button:active:enabled, a.back-button:active { background: var(--border); }
 }
 .record-columns { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: var(--space-6); }
 .record-columns > div > * + * { margin-top: var(--space-2); }
-.document-list { display: grid; gap: var(--space-1); }
+.document-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); overflow-wrap: anywhere; }
+.document-list + .document-list { margin-top: var(--space-3); }
 .document-list button { width: fit-content; text-align: left; }
 .request-card > :is(small, strong), .wizard-panel > label:not(.form-row) { display: block; }
 .request-card h3 { font-size: var(--font-card); }

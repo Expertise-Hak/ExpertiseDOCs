@@ -30,6 +30,7 @@ export interface Attachment {
   id: number;
   name: string;
   label: string;
+  size?: number;
 }
 
 export interface Assignment {

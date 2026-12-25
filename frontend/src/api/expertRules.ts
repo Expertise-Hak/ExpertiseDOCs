@@ -1,5 +1,6 @@
 import type { Opinion } from './secretary.interface';
-import type { ReviewInput } from './expert.interface';
+import type { Attachment, ReviewInput } from './expert.interface';
+import { fileLabels } from './download';
 import type { Form } from '../types';
 
 // Краткие формулировки приложения А из BUSINESS_RULES. Полный шаблон требует согласования.
@@ -70,7 +71,6 @@ export function validOpinion(row: Opinion) {
   } catch { return false; }
 }
 
-export function formDocuments(f: Form) {
-  return f.files.map(({id, name, type}) => ({ id, name, label: type === 'abstract' ? 'Реферат' :
-    type === 'certificate_scan' ? 'Скан справки' : 'Материал' }));
+export function formDocuments(f: Form): Attachment[] {
+  return f.files.map(({id, name, type, size}) => ({ id, name, size, label: fileLabels[type] || 'Документ' }));
 }
