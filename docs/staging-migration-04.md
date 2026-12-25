@@ -44,18 +44,18 @@ required_fix=215a86e9eb38d80d074ce2a25c28948cc9d1e204
 set -euo pipefail
 umask 077
 
-# Выполняйте после merge fix в dev. Не трогайте checkout с локальными изменениями.
+# Выполняйте после публикации fix-ветки, но до её merge в dev, чтобы
+# следующий push сразу использовал обновлённый trusted mechanism.
 test -z "$(git -C "$src" status --porcelain)" || {
   echo 'Source checkout не чистый; сначала разберите локальные изменения.' >&2
   exit 1
 }
-git -C "$src" fetch origin
-git -C "$src" merge-base --is-ancestor "$required_fix" origin/dev || {
-  echo 'Ветка origin/dev ещё не содержит требуемый fix-коммит.' >&2
+git -C "$src" fetch origin fix/staging-migration-reconcile
+git -C "$src" switch --detach FETCH_HEAD
+git -C "$src" merge-base --is-ancestor "$required_fix" HEAD || {
+  echo 'Source checkout не содержит требуемый fix-коммит.' >&2
   exit 1
 }
-git -C "$src" switch --detach origin/dev
-git -C "$src" merge-base --is-ancestor "$required_fix" HEAD
 test -f "$src/ops/staging/staging-deploy"
 grep -F 'compose run --rm --no-deps migrate' "$src/scripts/deploy.sh"
 
