@@ -19,6 +19,26 @@ interface Props {
   onEdit: (formId: number) => void;
 }
 
+const historyLabels: Record<string, string> = {
+  draft_created: 'Создан черновик',
+  draft_saved: 'Сохранены изменения',
+  submitted: 'Заявка отправлена на проверку',
+  resubmitted: 'Заявка повторно отправлена на проверку',
+  returned: 'Заявка возвращена на доработку',
+  accepted: 'Заявка принята в работу',
+  experts_assigned: 'Назначены эксперты',
+  external_reviews_completed: 'Экспертиза завершена',
+  certificate_generated: 'Сформирована авторская справка',
+  certificate_signed: 'Подписана авторская справка',
+  certificate_scan_uploaded: 'Загружен скан авторской справки',
+  certificate_checked: 'Проверена авторская справка',
+  theses_attached: 'Приложены тезисы',
+};
+
+function editLabel(form: Form) {
+  return form.status === 'rejected' ? 'Исправить заявку' : 'Продолжить черновик';
+}
+
 export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
   const [forms, setForms] = useState<Form[]>([]);
   const [loading, setLoading] = useState(true);
@@ -159,10 +179,10 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
         {forms.filter(f => f.original_id === selected.id).map(f => <button key={f.id} className="back-button"
           onClick={() => onSelect(f.id)}>Повторная экспертиза №{f.id} · {STATUS_LABELS[f.status]}</button>)}
 
-        {selected.status === 'rejected' && returns.length > 0 && (
+        {selected.status === 'rejected' && (
           <div className="error-banner" role="alert">
             <strong>Заявка возвращена на доработку</strong>
-            <p>{returns[0].reason}</p>
+            <p>{returns[0]?.reason || selected.status_message || 'Замечания можно посмотреть в истории заявки.'}</p>
           </div>
         )}
 
@@ -205,7 +225,7 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
           <div className="request-actions">
             {canEdit && (
               <button className="new-request-button" onClick={() => onEdit(selected.id)}>
-                {selected.status === 'rejected' ? 'Исправить и отправить снова' : 'Продолжить черновик'}
+                {editLabel(selected)}
               </button>
             )}
             {canWithdraw && (
@@ -267,7 +287,7 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
           <h2>История и комментарии</h2>
           {!selected.history?.length && <p>Нет записей</p>}
           <ol className="author-history">{selected.history?.map((event, i) => <li key={i}>
-            <small>{new Date(event.created_at).toLocaleString('ru')}</small> · {event.action}
+            <small>{new Date(event.created_at).toLocaleString('ru')}</small> · {historyLabels[event.action] ?? event.action}
             {event.comment && <p>{event.comment}</p>}
           </li>)}</ol>
           {selected.versions?.map(v => <details key={v.version}>
@@ -281,7 +301,7 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
     );
   }
 
-  const q = search.trim().toLowerCase();
+  const q = search.trim().replace(/^№\s*/, '').toLowerCase();
   const filtered = forms.filter((f) => {
     if (filter !== 'all' && f.status !== filter) return false;
     if (q && ![f.id, f.title, f.field_name, f.publication_place].join(' ').toLowerCase().includes(q)) return false;
@@ -326,17 +346,23 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
           <div className="requests-list">
             {!filtered.length && <p className="empty-state">По вашему запросу заявок нет</p>}
             {filtered.map((f) => (
-              <button key={f.id} className="request-row" onClick={() => onSelect(f.id)}>
-                <span className="request-row-main">
-                  <span className="request-id">№{f.id} · {new Date(f.submitted_at || f.created_at).toLocaleDateString('ru')}</span>
-                  <span className="request-title">{f.title || 'Без названия'}</span>
-                </span>
-                <span className="request-row-meta">
-                  <Status f={f} />
-                  <span>Раскрытие {f.first_disclosure_date || f.publication_date || '—'}</span>
-                  {f.is_critical && !approved(f) && <span className="critical">Критический срок</span>}
-                </span>
-              </button>
+              <div key={f.id} className="author-request">
+                <button className="request-row" onClick={() => onSelect(f.id)}>
+                  <span className="request-row-main">
+                    <span className="request-id">№{f.id} · {new Date(f.submitted_at || f.created_at).toLocaleDateString('ru')}</span>
+                    <span className="request-title">{f.title || 'Без названия'}</span>
+                  </span>
+                  <span className="request-row-meta">
+                    <Status f={f} />
+                    <span>{f.first_disclosure_date || f.publication_date
+                      ? `Раскрытие ${f.first_disclosure_date || f.publication_date}`
+                      : 'Дата раскрытия не указана'}</span>
+                    {f.is_critical && !approved(f) && <span className="critical">Критический срок</span>}
+                  </span>
+                </button>
+                {editable(f) && <button className="back-button author-request-edit"
+                  aria-label={`${editLabel(f)} №${f.id}`} onClick={() => onEdit(f.id)}>{editLabel(f)}</button>}
+              </div>
             ))}
           </div>
         </>
