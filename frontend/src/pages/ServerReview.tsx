@@ -1,18 +1,21 @@
+import type { ServerDraft } from '../api/expert.interface';
 import { useEffect, useRef, useState } from 'react';
 import { reviewOptions, saveReview, type ReviewOption } from '../api/expert.real';
 
 interface Props {
   id: number;
+  draft?: ServerDraft | null;
   lock: (busy: boolean) => void;
   onSubmitted: () => Promise<void>;
 }
 
-export function ServerReview({ id, lock, onSubmitted }: Props) {
+export function ServerReview({ id, draft, lock, onSubmitted }: Props) {
   const [options, setOptions] = useState<ReviewOption[]>();
-  const [ids, setIds] = useState<number[]>([]);
-  const [reason, setReason] = useState('');
+  const [ids, setIds] = useState<number[]>(draft?.option_ids ?? []);
+  const [reason, setReason] = useState(draft?.reason ?? '');
+  const revision = useRef(draft?.updated_at ?? null);
   const [error, fail] = useState('');
-  const [saved, setSaved] = useState(false);
+  const [saved, setSaved] = useState(!!draft);
   const [retry, setRetry] = useState(0);
   const pending = useRef(false);
 
@@ -35,7 +38,7 @@ export function ServerReview({ id, lock, onSubmitted }: Props) {
     lock(true);
     fail('');
     try {
-      await saveReview(id, ids, reason, submit);
+      revision.current = await saveReview(id, ids, reason, submit, revision.current);
       if (submit) await onSubmitted();
       else setSaved(true);
     } catch (e) {
@@ -53,7 +56,14 @@ export function ServerReview({ id, lock, onSubmitted }: Props) {
     {!options && error && <button onClick={() => setRetry(retry + 1)}>Повторить загрузку</button>}
     {options?.length === 0 && <p className="empty-state">Нет активных пунктов экспертизы. Обратитесь к секретарю.</p>}
     {!!options?.length && <>
-      <p className="hint-text">Для отправки выберите хотя бы один пункт. Сервер сохраняет черновик, но не возвращает его содержимое при повторном открытии.</p>
+      <p className="hint-text">Для отправки выберите хотя бы один пункт. Сохранённое мнение можно продолжить при следующем открытии назначения.</p>
+      {ids.some(id => !options.some(o => o.id === id)) && <p role="alert">
+        Часть критериев больше не действует. Пересмотрите выбор.
+        <button onClick={() => {
+          setIds(ids.filter(id => options.some(o => o.id === id)));
+          setSaved(false);
+        }}>Убрать недействующие критерии</button>
+      </p>}
       {options.map(option => <label key={option.id} className="sec-check">
         <input type="checkbox" checked={ids.includes(option.id)} onChange={event => {
           setIds(event.target.checked ? [...ids, option.id] : ids.filter(value => value !== option.id));

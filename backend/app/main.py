@@ -1409,7 +1409,12 @@ def expert_assignments(db: Session = Depends(get_db), user: User = Depends(requi
 def expert_assignment_detail(assignment_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('expert'))):
     assignment = get_expert_assignment(db, user.id, assignment_id)
     form = load_form_query(db).filter(Form.id == assignment.form_id).first()
-    return {"assignment_id": assignment.id, "form": serialize_form(db, form)}
+    review = assignment.review
+    draft = None
+    if review and review.status == ReviewStatus.DRAFT:
+        draft = dict(option_ids=sorted(item.option_id for item in review.options),
+                     reason=review.reason, updated_at=review.updated_at)
+    return {"assignment_id": assignment.id, "form": serialize_form(db, form), "review_draft": draft}
 
 @app.put('/expert/assignments/{assignment_id}/review', tags=['Expert'], summary='Сохранить или отправить экспертное мнение')
 def save_review(assignment_id: int, data: ReviewSave, db: Session = Depends(get_db), user: User = Depends(require_role('expert'))):
@@ -1422,6 +1427,10 @@ def save_review(assignment_id: int, data: ReviewSave, db: Session = Depends(get_
     if assignment.status != AssignmentStatus.ACTIVE:
         raise HTTPException(404, "Назначенная заявка не найдена")
     review = assignment.review
+    if "expected_updated_at" in data.model_fields_set and data.expected_updated_at != (
+        review.updated_at if review else None
+    ):
+        raise HTTPException(409, "Черновик изменён в другой вкладке. Скопируйте свой текст и откройте назначение заново")
     if review is None:
         review = ExpertReview(assignment_id=assignment.id)
         db.add(review)
@@ -1435,6 +1444,7 @@ def save_review(assignment_id: int, data: ReviewSave, db: Session = Depends(get_
     review.options.clear()
     review.options.extend(ExpertReviewOption(option_id=item.id) for item in options)
     review.reason = data.reason
+    review.updated_at = datetime.now(timezone.utc)
     if data.submit:
         if not options:
             raise HTTPException(422, "Выберите хотя бы один пункт чек-листа")
@@ -1448,8 +1458,9 @@ def save_review(assignment_id: int, data: ReviewSave, db: Session = Depends(get_
             form.updated_at = datetime.now(timezone.utc)
             record_form_event(db, form, user.id, "external_reviews_completed",
                               FormStatus.UNDER_REVIEW, FormStatus.AWAITING_APPROVEMENT)
+    updated_at = review.updated_at
     db.commit()
-    return {"id": review.id, "assignment_id": assignment.id, "option_ids": option_ids, "reason": review.reason, "status": review.status.value}
+    return {"updated_at": updated_at, "id": review.id, "assignment_id": assignment.id, "option_ids": option_ids, "reason": review.reason, "status": review.status.value}
 
 @app.get('/expert/review-options', tags=['Expert'], summary='Доступные пункты экспертного чек-листа')
 def review_options(db: Session = Depends(get_db), user: User = Depends(require_role('expert'))):

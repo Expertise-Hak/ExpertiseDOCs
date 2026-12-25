@@ -33,7 +33,14 @@ export interface Attachment {
   size?: number;
 }
 
+export interface ServerDraft {
+  option_ids: number[];
+  reason: string | null;
+  updated_at: string;
+}
+
 export interface Assignment {
+  serverDraft?: ServerDraft | null;
   id: number;
   form: Form;
   round?: number;
