@@ -42,7 +42,7 @@ export type FormStatus =
   | 'archived'
   | 'withdrawn';
 
-export type FileType = 'material' | 'research' | 'theses' | 'abstract' | 'certificate_scan';
+export type FileType = 'material' | 'research' | 'theses' | 'abstract' | 'certificate_scan' | 'certificate';
 
 export interface Field {
   id: number;
@@ -75,6 +75,9 @@ export interface Form {
   id: number;
   author_id: number;
   status: FormStatus;
+  status_label?: string;
+  status_message?: string;
+  available_actions?: string[];
   title?: string | null;
   editor?: string | null;
   print_sheets?: string | null;

@@ -1,4 +1,5 @@
 import { ChairPanel } from './ChairPanel';
+import { ServerReview } from './ServerReview';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, USE_MOCK } from '../api/client';
 import { expertApi } from '../api/expert';
@@ -205,7 +206,7 @@ export function ExpertPage() {
         </div>
       </div>
       <p className="hint-text">{USE_MOCK ? 'Демо · подписи фиксируются вручную и не имеют юридической силы.' :
-        'Серверный режим · доступны назначения и просмотр материалов. Полный контракт решений и подписей отсутствует.'}</p>
+        'Отправка мнения завершает назначение. Подпись итогового ЭЗ и утверждение председателем пока недоступны.'}</p>
       {busy && <p role="status">Обработка…</p>}
       {notice && <p className="sec-notice" role="status">{notice}</p>}
       {error && <div className="error" role="alert">{error}
@@ -216,6 +217,11 @@ export function ExpertPage() {
           {selected.commission && <a className="back-button" href="#chair-title">К проверке председателя КВЭК</a>}
           <RecordInfo f={selected.form} />
           <DocumentPreview item={selected} />
+          {!USE_MOCK && selected.form.status === 'under_review' &&
+            <ServerReview id={selected.id} lock={setBusy} onSubmitted={async () => {
+              await load();
+              notify('Мнение отправлено. Назначение завершено.');
+            }} />}
           {selected.signed && <section className="request-card">
             <h2>Ваше подписанное мнение · v{selected.signed.version} · раунд {selected.signed.round}</h2>
             <small>{new Date(selected.signed.signed).toLocaleString('ru')}</small>

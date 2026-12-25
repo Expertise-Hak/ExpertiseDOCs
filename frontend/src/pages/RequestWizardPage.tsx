@@ -6,6 +6,7 @@ import { listFields, createForm, updateForm, submitForm, uploadFile, getAuthorCa
 import { AFFILIATION_EN, allStudents, authorIssues, detailsError, disclosureError, earliestDisclosure, draftOf, editable, initials, materialTypes,
   packageError, submissionError, workingDays, currentCertificate } from '../api/authorRules';
 import { USE_MOCK } from '../api/client';
+import { detachFile } from '../api/forms.real';
 import { useAuth } from '../auth/AuthContext';
 import { CertificatePanel } from './AuthorCertificatePage';
 import type { WizardData, Coauthor, Field, Form, FormReturn } from '../types';
@@ -44,7 +45,7 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
         setFields(options);
         setForm(item);
         setReturns(item?.returns ?? []);
-        setData(item ? draftOf(item) : { ...draftOf(), student: user?.email === 'student@example.com' });
+        setData(item ? draftOf(item) : { ...draftOf(), student: USE_MOCK && user?.email === 'student@example.com' });
       }).catch(e => { if (active) setError(e.message); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
@@ -126,7 +127,7 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
   function attachment(kind: 'material' | 'abstract', label: string) {
     if (!form) return null;
     const existing = form.files.find(f => f.type === kind);
-    return <label className="form-row">
+    return <div className="form-row"><label className="form-row">
       {label}
       {existing && <span className="file-item">Загружен файл {existing.name} · выберите другой для замены</span>}
       <input type="file" accept={kind === 'material' ? '.doc,.docx' : '.pdf,.jpg,.jpeg,.png'} onChange={e => {
@@ -137,7 +138,12 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
           !confirm('При замене материала потребуется новая справка. Продолжить?')) return;
         run(async () => applyResponse(await uploadFile(form.id, file, kind, form.revision)));
       }} />
-    </label>;
+    </label>
+      {!USE_MOCK && existing && <button type="button" className="remove-button" disabled={busy}
+        onClick={() => {
+          if (confirm('Убрать файл из заявки?')) run(async () => applyResponse(await detachFile(form.id, existing.id)));
+        }}>Убрать из заявки</button>}
+    </div>;
   }
   if (loading) return <div className="loader">Загрузка заявки…</div>;
   if (!fields.length || (formId && !form)) return <main className="wizard-page">
@@ -231,15 +237,15 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
         </label>
         {data.coauthors.map((c, i) => <div className="author-grid" key={i}>
           <label className="form-row">ФИО соавтора {i + 1} *
-            <input required {...inputs.props('name'+i)} value={c.full_name} onChange={e => updateCoauthor(i, { full_name: e.target.value })} />
+            <input required maxLength={255} {...inputs.props('name'+i)} value={c.full_name} onChange={e => updateCoauthor(i, { full_name: e.target.value })} />
             {inputs.hint('name'+i)}
           </label>
           <label className="form-row">Организация *
-            <input required {...inputs.props('org'+i)} value={c.organization} onChange={e => updateCoauthor(i, { organization: e.target.value })} />
+            <input required maxLength={255} {...inputs.props('org'+i)} value={c.organization} onChange={e => updateCoauthor(i, { organization: e.target.value })} />
             {inputs.hint('org'+i)}
           </label>
           <label className="form-row">Должность
-            <input value={c.work_position} onChange={e => updateCoauthor(i, { work_position: e.target.value })} />
+            <input maxLength={255} value={c.work_position} onChange={e => updateCoauthor(i, { work_position: e.target.value })} />
           </label>
           <div className="request-actions">
             <label><input type="checkbox" checked={!!c.student} onChange={e => updateCoauthor(i, { student: e.target.checked })} /> Обучающийся</label>

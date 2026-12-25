@@ -3,6 +3,8 @@ import { approved, draftOf, editable, typeLabel, workingDays } from '../api/auth
 import { MemoPanel } from './MemoPanel';
 import { listMyForms, getForm, getAuthorCard, withdrawForm, createForm, downloadFile } from '../api/forms';
 import { downloadBlob } from '../api/download';
+import { USE_MOCK } from '../api/client';
+import { attachTheses } from '../api/forms.real';
 import type { Form, FormStatus } from '../types';
 
 import { Status } from './RequestInfo';
@@ -131,7 +133,7 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
   if (selected) {
     const returns = selected.returns ?? [];
     const canEdit = editable(selected);
-    const canWithdraw = selected.status === 'submitted';
+    const canWithdraw = USE_MOCK && selected.status === 'submitted';
     const canDownloadConclusion = approved(selected);
     const deadline = selected.first_disclosure_date || selected.publication_date;
     const afterAcceptance =
@@ -164,6 +166,7 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
 
         <div className="request-card">
           <p><strong>Статус:</strong> <Status f={selected} /></p>
+          {selected.status_message && selected.status !== 'rejected' && <p>{selected.status_message}</p>}
           <div className="record-columns">
             <div>
               <p><strong>Вид:</strong> {typeLabel(selected.type)}</p>
@@ -213,7 +216,21 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
         )}
 
         {selected.status === 'external' && selected.memo && <MemoPanel key={selected.id} form={selected} onChange={setSelected} />}
-        {afterAcceptance && !canDownloadConclusion && (
+        {!USE_MOCK && selected.status === 'approved' && selected.available_actions?.includes('upload_theses') &&
+          <label className="form-row">Приложить тезисы после согласования (DOC, DOCX или PDF)
+            <input type="file" accept=".doc,.docx,.pdf" disabled={pending} onChange={async event => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              if (!file || pending) return;
+              setPending(true);
+              setError(null);
+              try { setSelected(await attachTheses(selected.id, file)); }
+              catch (e) { setError(e instanceof Error ? e.message : 'Не удалось приложить тезисы'); }
+              finally { setPending(false); }
+            }} />
+          </label>}
+        {!USE_MOCK && afterAcceptance && !canDownloadConclusion && <p className="hint-text">Сервер пока не предоставляет итоговое заключение.</p>}
+        {USE_MOCK && afterAcceptance && !canDownloadConclusion && (
           <p className="hint-text">
             Отзыв возможен только до приёма. Заключение будет доступно после утверждения.
           </p>
@@ -306,8 +323,8 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
             <label className="form-row">Статус
               <select value={filter} onChange={(e) => setFilter(e.target.value as FormStatus | 'all')}>
                 <option value="all">Все статусы</option>
-                {Object.entries(STATUS_LABELS).map(([k, v]) => (
-                  <option key={k} value={k}>{v}</option>
+                {Object.entries(STATUS_LABELS).filter(([key]) => USE_MOCK || forms.some(f => f.status === key)).map(([k, v]) => (
+                  <option key={k} value={k}>{USE_MOCK ? v : forms.find(f => f.status === k)?.status_label || v}</option>
                 ))}
               </select>
             </label>
