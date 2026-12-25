@@ -132,6 +132,11 @@ if [[ -z "$current" ]] || (( target_count > applied_count )); then
   printf 'Резервная копия PostgreSQL: %s\n' "$backup"
 fi
 
+# Recheck after pulling and backing up, under the same lock as container replacement.
+if [[ ${EXPERTISEDOCS_REQUIRE_DEV_TIP:-} == 1 ]]; then
+  /usr/local/libexec/expertisedocs-dev-tip "$release" || exit 1
+fi
+
 printf '%s\t%s\n' "$release" "$backup" > "$work/attempt"
 mv "$work/attempt" "$state/attempt"
 printf 'Обновление API и frontend. При сбое см. %s/attempt\n' "$state"
