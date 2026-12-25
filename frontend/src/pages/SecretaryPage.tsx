@@ -14,6 +14,24 @@ import { DashboardPage } from './DashboardPage';
 import { Status, Deadline, RecordInfo } from './RequestInfo';
 import { MemoPanel } from './MemoPanel';
 import { Assignment, ConclusionDraft, ExternalReview, Inspection, Issue, Review, RouteSelection } from './SecretaryActions';
+import './secretaryWorkspace.css';
+
+function needsDecision(f: Form) {
+  return disputed(f) || !!f.edition?.marks.some(mark => mark.action === 'disagree');
+}
+
+function nextStep(f: Form) {
+  if (needsDecision(f)) return 'Есть несогласие: утверждение этой версии остановлено. Требуется дополнительное решение по заявке.';
+  if (f.status === 'submitted' || f.status === 'values_check') return 'Проверьте комплект и выберите: принять заявку или вернуть автору.';
+  if (f.status === 'accepted') return 'Подтвердите направление и маршрут, затем назначьте комиссию.';
+  if (f.status === 'under_review') return 'Комиссия работает с материалом. Следите за мнениями и сроком.';
+  if (f.status === 'awaiting_approvement') return f.edition || f.office?.registration
+    ? 'ЭЗ зарегистрировано. Дождитесь согласия комиссии и утверждения председателем.'
+    : 'Проверьте собранные мнения, подготовьте текст и зарегистрируйте общую версию ЭЗ.';
+  if (f.status === 'approved') return 'ЭЗ утверждено. Автор может получить свой экземпляр.';
+  if (f.status === 'archived') return 'Заявка завершена и находится в архиве.';
+  return '';
+}
 
 function FileList({ f }: { f: Form }) {
   const cert = currentCertificate(f);
@@ -96,6 +114,7 @@ export function SecretaryPage() {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
   const [critical, setCritical] = useState(false);
+  const prompt = selected ? nextStep(selected) : '';
   const rows = registry ? forms.filter(registered) : USE_MOCK ? forms : forms.filter(f =>
     (!status || f.status === status) && (!critical || f.is_critical) &&
     [f.id, f.title, f.author_name, f.publication_place].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
@@ -149,7 +168,10 @@ export function SecretaryPage() {
     }))} />
     <main className="requests-page secretary">
       <div className="requests-header">
-        <h1>{selected ? 'Заявка №' + selected.id : registry ? 'Реестр ЭЗ и архив' : 'Реестр заявок'}</h1>
+        <div><p className="workspace-eyebrow">Кабинет секретаря КВЭК</p>
+          <h1>{selected ? 'Заявка №' + selected.id : registry ? 'Реестр ЭЗ' : 'Очередь экспертизы'}</h1>
+          {!selected && <p className="workspace-description">Проверяйте комплект, направляйте заявки и отслеживайте решения комиссии.</p>}
+        </div>
         <div className="certificate-actions">
           {!selected && registry && USE_MOCK && <button className="save-draft-button" disabled={busy || !rows.length}
             onClick={() => perform(async () => downloadBlob(await secretaryApi.exportRegistry(), 'conclusions.csv'))}>Экспорт CSV</button>}
@@ -157,16 +179,24 @@ export function SecretaryPage() {
           <button className="save-draft-button" disabled={busy} onClick={() => load(selected?.id)}>Обновить</button>
         </div>
       </div>
-      {!USE_MOCK && !selected && <div className="request-actions">
-        <input type="search" aria-label="Поиск заявок" placeholder="Номер, автор, название или место публикации"
-          value={search} onChange={e => setSearch(e.target.value)} />
-        <select aria-label="Статус заявки" value={status} onChange={e => setStatus(e.target.value)}>
-          <option value="">Все статусы</option>
-          {[...new Map(forms.map(f => [f.status, f.status_label || f.status]))].map(([key,label]) =>
-            <option key={key} value={key}>{label}</option>)}
-          {status && !forms.some(f => f.status === status) && <option value={status}>{status}</option>}
-        </select>
-        <label><input type="checkbox" checked={critical} onChange={e => setCritical(e.target.checked)} /> Только критические</label>
+      {!selected && <div className="secretary-queue-tools">
+        {!USE_MOCK && <>
+          <label className="form-row">Поиск по заявкам
+            <input type="search" aria-label="Поиск заявок" placeholder="Номер, автор, название или место публикации"
+              value={search} onChange={e => setSearch(e.target.value)} />
+          </label>
+          <label className="form-row">Статус
+            <select aria-label="Статус заявки" value={status} onChange={e => setStatus(e.target.value)}>
+              <option value="">Все статусы</option>
+              {[...new Map(forms.map(f => [f.status, f.status_label || f.status]))].map(([key,label]) =>
+                <option key={key} value={key}>{label}</option>)}
+              {status && !forms.some(f => f.status === status) && <option value={status}>{status}</option>}
+            </select>
+          </label>
+          <label className="sec-check critical-filter"><input type="checkbox" checked={critical} onChange={e => setCritical(e.target.checked)} /> Только критические</label>
+          {(search || status || critical) && <button className="back-button" onClick={() => { setSearch(''); setStatus(''); setCritical(false); }}>Сбросить отбор</button>}
+        </>}
+        {!busy && <p className="queue-count" role="status">{registry ? 'Заключений' : 'Заявок'}: {rows.length}</p>}
       </div>}
       {busy && <p role="status">Обработка…</p>}
       {notice && <p role="status" className="sec-notice">{notice}</p>}
@@ -174,19 +204,22 @@ export function SecretaryPage() {
       <fieldset disabled={busy}>
         {!selected ? <>
           {!busy && !error && !rows.length && <p className="empty-state">{registry ? 'Утверждённых ЭЗ пока нет' :
-            forms.length ? 'По выбранным условиям заявок нет' : 'Нет поступивших заявок'}</p>}
+            forms.length ? 'По выбранным условиям заявок нет. Сбросьте отбор или измените запрос.' : 'Новых заявок пока нет'}</p>}
           <div className="requests-list">{rows.map(f => <button key={f.id} className="request-row" onClick={() => load(f.id)}>
             <span className="request-row-main">
               <span className="request-id">№{f.id} · {f.author_name}{f.version && (f.version > 1 ? ' · Повторная подача v' + f.version : ' · Первичная подача')}</span>
               <span className="request-title">{f.title || 'Без названия'}</span>
-              {disputed(f) && <span className="critical">Несогласие с ЭЗ</span>}
+              {needsDecision(f) && <span className="critical">Несогласие с ЭЗ</span>}
               {registry ? <small>ЭЗ №{f.office?.registration?.number} от {f.office?.registration?.date} · v{f.conclusion?.version}</small>
-                : <Deadline f={f} />}
+              : <><Deadline f={f} /><small className="queue-next-step">{nextStep(f)}</small></>}
             </span>
             <Status f={f} />
           </button>)}</div>
         </> : <div key={selected.id + '-' + selected.revision}>
           <div className="sec-tabs"><Status f={selected} /><small>{selected.field_name}</small></div>
+          {prompt && <div className={'secretary-next-step' + (needsDecision(selected) ? ' is-blocked' : '')}>
+            <strong>{needsDecision(selected) ? 'Требуется дополнительное решение' : 'Следующий шаг'}</strong><p>{prompt}</p>
+          </div>}
           {selected.status === 'rejected' && <p className="sec-notice">Ожидается доработка автора. Показана последняя поданная версия.</p>}
           <RecordInfo f={selected} />
           <FileList key={selected.id} f={selected} />
