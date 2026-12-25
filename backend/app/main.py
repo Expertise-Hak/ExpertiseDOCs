@@ -229,6 +229,7 @@ def get_users(db: Session = Depends(get_db), user: User = Depends(require_role('
         }
     })
 def update_user_role(user_id: int, data: RoleUpdate, db: Session = Depends(get_db), admin: User = Depends(require_role("admin"))):
+    lock_admin_access(db, admin)
     user = db.query(User).filter(User.id == user_id).with_for_update().first()
     if not user:
         raise HTTPException(status_code=404, detail="Пользователь не найден")
@@ -237,6 +238,8 @@ def update_user_role(user_id: int, data: RoleUpdate, db: Session = Depends(get_d
     if not role:
         raise HTTPException(status_code=400, detail="Указанная роль не существует")
 
+    if role.code != "admin":
+        protect_last_admin(db, user)
     if role.code != "expert" and chair_state(db, user_id)[1]:
         change_chair(db, user_id, admin.id, False)
     user.role_id = role.id
@@ -256,6 +259,7 @@ def update_user_role(user_id: int, data: RoleUpdate, db: Session = Depends(get_d
         }
     })
 def update_user_status(user_id: int, data: UserStatusUpdate, db: Session = Depends(get_db), admin: User = Depends(require_role("admin"))):
+    lock_admin_access(db, admin)
     user = db.query(User).filter(User.id == user_id).with_for_update().first()
     if not user:
         raise HTTPException(status_code=404, detail="Пользователь не найден")
@@ -264,12 +268,32 @@ def update_user_status(user_id: int, data: UserStatusUpdate, db: Session = Depen
         new_status = UserStatus(data.status)
     except ValueError:
         raise HTTPException(status_code=400, detail="Некорректный статус")
+    if new_status != UserStatus.ACTIVE:
+        protect_last_admin(db, user)
     if new_status != UserStatus.ACTIVE and chair_state(db, user_id)[1]:
         change_chair(db, user_id, admin.id, False)
     user.status = new_status
     db.commit()
     db.refresh(user)
     return UserOut(id=user.id, full_name=user.full_name, email=user.email, role=user.role.code if user.role else None)
+
+
+def lock_admin_access(db, actor):
+    # Serialize role and status changes before locking individual accounts.
+    db.execute(text("SELECT pg_advisory_xact_lock(691734280519)"))
+    db.refresh(actor)
+    db.expire(actor, ["role"])
+    if actor.status != UserStatus.ACTIVE or not actor.role or actor.role.code != "admin":
+        raise HTTPException(403, "Полномочия администратора изменились")
+
+
+def protect_last_admin(db, target):
+    if target.status != UserStatus.ACTIVE or not target.role or target.role.code != "admin":
+        return
+    another = db.query(User.id).join(Role).filter(
+        Role.code == "admin", User.status == UserStatus.ACTIVE, User.id != target.id).first()
+    if not another:
+        raise HTTPException(409, "Нельзя лишить систему последнего активного администратора")
 
 
 STATUS_LABELS = {
