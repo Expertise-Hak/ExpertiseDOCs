@@ -57,9 +57,11 @@ export async function uploadScan(id: number, versionId: number, file: File) {
   return result.scan_file_id;
 }
 
-export async function downloadDocument(id: number) {
+export async function downloadDocument(id: number, preview = false) {
   if (!validFileId(id)) throw Error('Некорректный номер файла');
-  return fileRequest<Blob>('/files/' + id, { headers: { Accept: 'application/octet-stream' } });
+  return fileRequest<Blob>('/files/' + id + (preview ? '?preview=true' : ''), {
+    headers: { Accept: 'application/octet-stream' },
+  });
 }
 
 // Separate owner-scoped storage. Its UUIDs cannot be used in FormDraft.file_ids.

@@ -80,11 +80,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
-    try {
-      await apiLogout();
-    } finally {
-      setUser(null);
-    }
+    await apiLogout();
+    setUser(null);
   }, []);
 
   return (

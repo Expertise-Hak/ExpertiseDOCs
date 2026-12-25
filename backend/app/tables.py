@@ -111,6 +111,15 @@ class ReturnReason(Base):
     is_active = Column(Boolean, nullable=False, default=True)    
 
 
+class AuthSession(Base):
+    __tablename__ = "auth_sessions"
+
+    id = Column(String(36), primary_key=True)
+    user_id = Column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    refresh_id = Column(String(36), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+
+
 class Coauthor(Base):
     __tablename__ = 'coauthors'
     id = Column(BigInteger, primary_key=True)

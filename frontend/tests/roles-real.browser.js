@@ -49,6 +49,7 @@ export async function testRolesReal() {
   window.fetch = async (path, init) => {
     if (path === '/login') return Response.json({access_token:'access-'+role,refresh_token:'fixture',token_type:'bearer'});
     if (init.headers.get('Authorization') !== 'Bearer access-'+role) throw Error('Unexpected authorization');
+    if (path === '/logout' && init.method === 'POST') return new Response(null, { status: 204 });
     if (path === '/me') return Response.json({id:1,full_name:'Тест',email:'qa@example.org',role});
     if (path === '/files/24' && ['IECC_secretary','expert'].includes(role)) return new Response(png);
     if (role === 'IECC_secretary') {
@@ -76,8 +77,8 @@ export async function testRolesReal() {
     return Response.json({detail:'Отказ'}, {status:403});
   };
   async function login(as) {
-    role = as;
     await until(()=>one('.login-card'),'login');
+    role = as;
     fill('#email','qa@example.org');
     fill('#password','test-input');
     one('form').requestSubmit();

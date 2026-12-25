@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr, Field, ConfigDict
+from pydantic import BaseModel, EmailStr, Field, ConfigDict, field_validator
 from typing import Optional
 from datetime import date, datetime
 from decimal import Decimal
@@ -8,6 +8,14 @@ class UserRegister(BaseModel):
     full_name: str = Field(min_length=2, max_length=255)
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
+
+
+    @field_validator("password")
+    @classmethod
+    def validate_bcrypt_input(cls, password: str) -> str:
+        if len(password.encode("utf-8")) > 72 or "\x00" in password:
+            raise ValueError("Пароль должен содержать не более 72 байт UTF-8 и не содержать нулевой символ")
+        return password
 
 
 class UserLogin(BaseModel):

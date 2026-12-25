@@ -33,6 +33,10 @@ export async function testRegistration() {
         access_token: 'fixture-access', refresh_token: 'fixture-refresh', token_type: 'bearer',
       });
     }
+    if (path === '/logout') {
+      correct &&= options.method === 'POST' && options.headers.get('Authorization') === 'Bearer fixture-access';
+      return new Response(null, { status: 204 });
+    }
     if (path === '/me') {
       profiles++;
       correct &&= options.headers.get('Authorization') === 'Bearer fixture-access';
@@ -127,6 +131,7 @@ export async function testRegistration() {
     check(one('.role-author') && calls === 9 && logins === 4, 'ordinary login');
     one('.logout-button').click();
     await wait();
+    check(correct && !getToken() && one('.login-card'), 'server logout contract');
     return { registration: count };
   } finally {
     window.fetch = original;

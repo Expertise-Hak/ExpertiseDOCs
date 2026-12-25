@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import select
 
 from app.auth import generate_token
-from app.tables import User
+from app.tables import AuthSession, User
 
 
 def test_registration_persists_author_and_hash(client, db, account):
@@ -19,7 +19,8 @@ def test_registration_persists_author_and_hash(client, db, account):
     assert client.post("/register", json=dict(full_name="Повтор", **credentials)).status_code == 409
 
 
-@pytest.mark.parametrize("changes", [{"email": "invalid"}, {"password": "short"}, {"full_name": ""}])
+@pytest.mark.parametrize("changes", [{"email": "invalid"}, {"password": "short"}, {"password": "я" * 37},
+                                     {"password": "local\x00password"}, {"full_name": ""}])
 def test_invalid_registration(client, db, changes):
     body = dict(full_name="Тестовый автор", email="invalid-input@example.com", password="test-password")
     body.update(changes)
@@ -59,3 +60,32 @@ def test_role_and_block_changes_apply_to_live_session(client, account):
     assert client.get("/me", headers=author).status_code == 403
     assert client.post("/login", json=credentials).status_code == 403
     assert client.post("/refresh", json={"refresh_token": tokens["refresh_token"]}).status_code == 403
+
+
+def test_rotated_refresh_and_logout_preserve_a_separate_session(client, db, account):
+    user_id, credentials, tokens, headers = account()
+    session = db.scalar(select(AuthSession).where(AuthSession.user_id == user_id))
+    original_expiry = session.expires_at
+    separate = client.post("/login", json=credentials)
+    assert separate.status_code == 200
+    updated = client.post("/refresh", json={"refresh_token": tokens["refresh_token"]})
+    assert updated.status_code == 200
+    db.refresh(session)
+    assert session.expires_at == original_expiry
+    assert client.post("/refresh", json={"refresh_token": tokens["refresh_token"]}).status_code == 401
+    assert client.post("/logout", headers=headers).status_code == 204
+    renewed_bearer = {"Authorization": f"Bearer {updated.json()['access_token']}"}
+    assert client.get("/me", headers=renewed_bearer).status_code == 401
+    assert client.post("/refresh", json={"refresh_token": updated.json()["refresh_token"]}).status_code == 401
+    separate_bearer = {"Authorization": f"Bearer {separate.json()['access_token']}"}
+    assert client.get("/me", headers=separate_bearer).status_code == 200
+
+
+def test_registration_validation_does_not_echo_password(client):
+    password = "x" * 129
+    response = client.post("/register", json={
+        "email": "invalid-input@example.com", "full_name": "Тестовый автор", "password": password
+    })
+    assert response.status_code == 422
+    assert password not in response.text
+    assert response.headers["cache-control"] == "no-store"

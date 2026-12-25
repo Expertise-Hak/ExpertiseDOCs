@@ -89,7 +89,7 @@ reserve_kib=1048576
 check_disk
 
 printf 'Загрузка обоих образов %s\n' "$release"
-compose pull --policy always api frontend
+compose pull --policy always api frontend migrate
 api_image="ghcr.io/expertise-hak/expertisedocs-api:$release"
 frontend_image="ghcr.io/expertise-hak/expertisedocs-frontend:$release"
 for image in "$api_image" "$frontend_image"; do
@@ -140,6 +140,7 @@ fi
 printf '%s\t%s\n' "$release" "$backup" > "$work/attempt"
 mv "$work/attempt" "$state/attempt"
 printf 'Обновление API и frontend. При сбое см. %s/attempt\n' "$state"
+compose run --rm --no-deps migrate
 compose up -d --no-deps --no-build --pull never --wait --wait-timeout 120 api frontend
 compose exec -T nginx nginx -s reload
 https_probe /
