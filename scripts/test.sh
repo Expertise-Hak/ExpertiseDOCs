@@ -58,4 +58,25 @@ compose run --rm --no-deps -T \
 
 TEST_LIVE_URL="$web_url" npm test --prefix frontend 2>&1 |
   tee "$reports/playwright.log" || failed=1
-exit "$failed"
+if (( failed != 0 )); then
+  exit "$failed"
+fi
+
+if [[ -n ${TESTED_IMAGES_DIR:-} ]]; then
+  mkdir -p "$TESTED_IMAGES_DIR"
+  images=()
+  for service in api frontend; do
+    container=$(compose ps -q "$service")
+    read -r image_id image_ref < <(
+      docker container inspect --format '{{.Image}} {{.Config.Image}}' "$container"
+    )
+    actual=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image_ref")
+    if [[ "$actual" != "$image_id linux/amd64" ]]; then
+      printf 'Unexpected image for %s: %s\n' "$service" "$actual" >&2
+      exit 1
+    fi
+    printf '%s %s\n' "$image_ref" "$image_id" > "$TESTED_IMAGES_DIR/$service.image"
+    images+=("$image_ref")
+  done
+  docker image save "${images[@]}" | gzip -1 > "$TESTED_IMAGES_DIR/images.tar.gz"
+fi

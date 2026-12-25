@@ -13,6 +13,8 @@ jobs:
   integration:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      DOCKER_DEFAULT_PLATFORM: linux/amd64
 
     steps:
       - name: Checkout
@@ -32,7 +34,20 @@ jobs:
           npx playwright install --with-deps chromium
 
       - name: Build, start and test isolated stack
+        env:
+          TESTED_IMAGES_DIR: ${{ github.event_name == 'push' && format('{0}/tested-images', runner.temp) || '' }}
         run: bash scripts/test.sh
+
+      - name: Save tested container images
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tested-container-images
+          path: ${{ runner.temp }}/tested-images/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
 
       - name: Publish test reports and diagnostics
         if: always()
@@ -45,3 +60,44 @@ jobs:
             frontend/playwright-report/
           if-no-files-found: ignore
           retention-days: 7
+
+  publish:
+    needs: integration
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      packages: write
+
+    steps:
+      - name: Download tested container images
+        uses: actions/download-artifact@v4
+        with:
+          name: tested-container-images
+          path: ${{ runner.temp }}/tested-images
+
+      - name: Load and tag tested images
+        working-directory: ${{ runner.temp }}/tested-images
+        run: |
+          set -euo pipefail
+          docker image load --input images.tar.gz
+          for service in api frontend; do
+            read -r image_ref image_id < "$service.image"
+            actual=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image_ref")
+            if [[ "$actual" != "$image_id linux/amd64" ]]; then
+              printf 'Unexpected image for %s: %s\n' "$service" "$actual" >&2
+              exit 1
+            fi
+            docker image tag "$image_id" "ghcr.io/expertise-hak/expertisedocs-$service:$GITHUB_SHA"
+          done
+
+      - name: Publish commit tags to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          for service in api frontend; do
+            docker image push "ghcr.io/expertise-hak/expertisedocs-$service:$GITHUB_SHA"
+          done
