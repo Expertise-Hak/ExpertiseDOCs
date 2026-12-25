@@ -1,5 +1,7 @@
 import { draftError, allStudents, checkFile, editable } from './authorRules';
 import { apiRequest } from './client';
+import { downloadDocument, fileRequest, PendingAttachment, uploadDocument, uploadScan, validFileId } from './files.real';
+import type { DocumentKind } from './files.real';
 import type { FormsApi } from './forms.interface';
 import type { Certificate, Field, Form, FormDraft, FormReturn } from '../types';
 
@@ -17,13 +19,25 @@ interface WireCertificate {
   generation_ms: number;
   signed_by_name: string | null;
   signed_at: string | null;
-  audit: { created_at: string }[];
+  audit: { created_at: string; event: string; details?: string }[];
+}
+
+function scanName(c: WireCertificate): string {
+  const entry = c.audit?.find(a => a.event === 'scan_uploaded');
+  if (entry?.details) {
+    try {
+      const details: unknown = JSON.parse(entry.details);
+      if (details && typeof details === 'object' && 'file_id' in details && details.file_id === c.scan_file_id &&
+          'file_name' in details && typeof details.file_name === 'string') return details.file_name;
+    } catch { /* Older versions may not include structured audit details. */ }
+  }
+  return 'Скан справки v' + c.version;
 }
 
 const wireType = (type: string | null) => type === 'thesis' ? 'theses' : type || null;
 
 export function adaptForm(form: Form): Form {
-  if (!Number.isInteger(form.id) || !Array.isArray(form.files) || !Array.isArray(form.coauthors) ||
+  if (!Number.isInteger(form.id) || !Array.isArray(form.files) || form.files.some(f => !validFileId(f?.id)) || !Array.isArray(form.coauthors) ||
       typeof form.status !== 'string') throw Error('Сервер вернул неполные данные заявки');
   return {
     ...form, type: form.type === 'theses' ? 'thesis' : form.type,
@@ -34,12 +48,12 @@ export function adaptForm(form: Form): Form {
 }
 
 async function withCertificates(form: Form): Promise<Form> {
-  const versions = await apiRequest<WireCertificate[]>(`/forms/${form.id}/certificate`);
+  const versions = await apiRequest<WireCertificate[]>(`/forms/${form.id}/certificate`, { cache: 'no-store' });
   const certificates = versions.sort((a, b) => a.version - b.version).map((c, i): Certificate => ({
     id: c.id, version: c.version, created_at: c.audit?.[0]?.created_at, generation_ms: c.generation_ms,
     pdf: c.pdf_file_id, docx: c.docx_file_id, signed_by: c.signed_by_name ?? undefined,
     signed_at: c.signed_at ?? undefined,
-    scan: c.scan_file_id ? { id: c.scan_file_id, name: 'Скан справки v' + c.version } : undefined,
+    scan: c.scan_file_id ? { id: c.scan_file_id, name: scanName(c) } : undefined,
     valid: i === versions.length - 1 && c.title.trim() === form.title?.trim() &&
       c.material_type === wireType(form.type) && Number(c.print_sheets) === Number(form.print_sheets),
   }));
@@ -93,7 +107,7 @@ export const formsApiReal: FormsApi = {
       if (forms.size === before) throw Error('Не удалось получить следующую страницу заявок');
     }
   },
-  getForm: (id) => apiRequest<Form>(`/forms/${id}`).then(withCertificates),
+  getForm: (id) => currentForm(id).then(withCertificates),
   createForm: (data) =>
     apiRequest<Form>('/forms', { method: 'POST', body: JSON.stringify(wireDraft(data)) }).then(adaptForm),
   updateForm: (id, data) => patchDraft(id, data),
@@ -102,24 +116,13 @@ export const formsApiReal: FormsApi = {
       method: 'POST', body: JSON.stringify({ confirm_completeness: confirmed }),
     }).then(adaptForm),
   async uploadFile(id, file, type, _revision, certificateId) {
+    if (type !== 'certificate_scan') return attachDocument(id, file, type);
+    if (!certificateId) throw Error('Выберите подписанную версию');
     await checkFile(file, type);
-    const fd = new FormData();
-    fd.append('file', file);
-    if (type === 'certificate_scan') {
-      if (!certificateId) throw Error('Выберите подписанную версию');
-      await apiRequest(`/forms/${id}/certificate/${certificateId}/scan`, { method: 'POST', body: fd });
-      return formsApiReal.getForm(id);
-    }
-    const form = await apiRequest<Form>(`/forms/${id}`).then(adaptForm);
-    if (!editable(form)) throw Error('Заявка больше не доступна для редактирования');
-    const stored = await apiRequest<{ id: number }>(`/files?type=${type}`, { method: 'POST', body: fd }, 201);
-    if (!Number.isInteger(stored.id)) throw Error('Сервер не подтвердил загрузку файла');
-    const file_ids = [...form.files.filter(x => x.type !== type).map(x => x.id), stored.id];
-    return apiRequest<Form>(`/forms/${id}`, { method: 'PATCH', body: JSON.stringify({ file_ids }) }).then(withCertificates);
+    const scanId = await uploadScan(id, certificateId, file);
+    return refreshAfterChange(id, f => !!f.certificates?.some(c => c.id === certificateId && c.scan?.id === scanId));
   },
-  downloadFile: (_id, fileId) => apiRequest<Blob>(`/files/${fileId}`, {
-    headers: { Accept: 'application/octet-stream' },
-  }),
+  downloadFile: (_id, fileId) => downloadDocument(fileId),
   getReturns: (id) => apiRequest<FormReturn[]>(`/forms/${id}/returns`),
   async generateCertificate(id, _revision, data) {
     await apiRequest(`/forms/${id}/certificate`, {
@@ -141,21 +144,73 @@ export const formsApiReal: FormsApi = {
   updateMemo: unsupported,
 };
 
-// PATCH changes the attachment list. It does not delete the file from storage.
-export async function detachFile(id: number, fileId: number) {
-  const form = await apiRequest<Form>(`/forms/${id}`).then(adaptForm);
-  if (!editable(form) || !form.files.some(f => f.id === fileId && ['material','abstract'].includes(f.type)))
-    throw Error('Вложение недоступно для удаления. Обновите заявку.');
-  const file_ids = form.files.filter(f => f.id !== fileId).map(f => f.id);
-  return apiRequest<Form>(`/forms/${id}`, { method: 'PATCH', body: JSON.stringify({ file_ids }) }).then(withCertificates);
+async function refreshAfterChange(id: number, confirmed: (form: Form) => boolean, updated?: Form): Promise<Form> {
+  try {
+    const fresh = updated ? await withCertificates(updated) : await formsApiReal.getForm(id);
+    if (fresh.id === id && confirmed(fresh)) return fresh;
+  } catch { /* Only retry the read, never repeat a confirmed mutation. */ }
+  throw new PendingAttachment('Изменение принято сервером. Не удалось обновить данные заявки.',
+    'Обновить заявку', () => refreshAfterChange(id, confirmed));
 }
 
-export async function attachTheses(id: number, file: File) {
-  if (!/\.(docx?|pdf)$/i.test(file.name)) throw Error('Выберите DOC, DOCX или PDF');
-  await checkFile(file, /\.pdf$/i.test(file.name) ? 'abstract' : 'material');
-  const body = new FormData();
-  body.append('file', file);
-  const stored = await apiRequest<{ id: number }>('/files?type=theses', { method: 'POST', body }, 201);
-  if (!Number.isInteger(stored.id)) throw Error('Сервер не подтвердил загрузку тезисов');
-  return apiRequest<Form>(`/forms/${id}/files/${stored.id}`, { method: 'POST' }).then(withCertificates);
+async function currentForm(id: number) {
+  const form = adaptForm(await apiRequest<Form>('/forms/' + id, { cache: 'no-store' }));
+  if (form.id !== id) throw Error('Проверьте данные заявки.');
+  return form;
+}
+
+function setAttachments(id: number, file_ids: number[]) {
+  return fileRequest<Form>('/forms/' + id, { method: 'PATCH', body: JSON.stringify({ file_ids }) }).then(adaptForm);
+}
+
+export async function attachDocument(id: number, file: File, type: DocumentKind, replaceId?: number) {
+  await checkFile(file, type);
+  const theses = type === 'theses';
+  function checkTarget(form: Form) {
+    if (theses ? form.status !== 'approved' || !form.available_actions?.includes('upload_theses') : !editable(form))
+      throw Error('Заявка больше не доступна для этого действия.');
+    if (replaceId !== undefined && !form.files.some(x => x.type === type && x.id === replaceId))
+      throw Error('Вложение изменилось. Обновите заявку.');
+  }
+  const before = await currentForm(id);
+  checkTarget(before);
+  const target = replaceId ?? (type === 'research' ? undefined : before.files.find(x => x.type === type)?.id);
+  const stored = await uploadDocument(file, type);
+  const linked = (f: Form) => f.files.some(x => x.id === stored.id && x.type === type);
+  async function link(): Promise<Form> {
+    try {
+      // Re-read after the upload and on retries: PATCH replaces the entire list.
+      const current = await currentForm(id);
+      if (linked(current)) return refreshAfterChange(id, linked, current);
+      checkTarget(current);
+      if (!theses && type !== 'research' && current.files.find(x => x.type === type)?.id !== target)
+        throw Error('Вложение изменилось. Обновите заявку.');
+      const ids = current.files.filter(x => x.id !== target).map(x => x.id);
+      const updated = theses
+        ? adaptForm(await fileRequest<Form>('/forms/' + id + '/files/' + stored.id, { method: 'POST' }))
+        : await setAttachments(id, [...ids, stored.id]);
+      if (updated.id !== id || !linked(updated)) throw Error('Файл отсутствует в ответе сервера.');
+      return refreshAfterChange(id, linked, updated);
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : 'Повторите попытку.';
+      throw new PendingAttachment('Файл загружен. Привязка к заявке не подтверждена. ' + reason,
+        'Повторить привязку', link);
+    }
+  }
+  return link();
+}
+
+// PATCH changes the attachment list. It does not delete the file from storage.
+export async function detachFile(id: number, fileId: number) {
+  const form = await currentForm(id);
+  if (!editable(form) || !form.files.some(f => f.id === fileId && ['material','abstract','research'].includes(f.type)))
+    throw Error('Вложение недоступно для удаления. Обновите заявку.');
+  const file_ids = form.files.filter(f => f.id !== fileId).map(f => f.id);
+  const updated = await setAttachments(id, file_ids);
+  if (updated.id !== id || updated.files.some(f => f.id === fileId)) throw Error('Снятие вложения не подтверждено.');
+  return refreshAfterChange(id, f => !f.files.some(x => x.id === fileId), updated);
+}
+
+export function attachTheses(id: number, file: File) {
+  return attachDocument(id, file, 'theses');
 }

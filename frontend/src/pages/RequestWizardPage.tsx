@@ -2,11 +2,14 @@ import { DateField } from './DateField';
 import { dateError, emailError } from '../api/validation';
 import { useFieldError, useFieldGroup } from './useFieldError';
 import { useEffect, useState } from 'react';
-import { formsApi, createForm, updateForm, submitForm, uploadFile, getAuthorCard } from '../api/forms';
+import { formsApi, createForm, updateForm, submitForm, uploadFile, getAuthorCard, downloadFile } from '../api/forms';
 import { AFFILIATION_EN, allStudents, authorIssues, detailsError, disclosureError, earliestDisclosure, draftOf, editable, initials, materialTypes,
   packageError, submissionError, workingDays, currentCertificate } from '../api/authorRules';
 import { USE_MOCK } from '../api/client';
-import { detachFile, patchDraft } from '../api/forms.real';
+import { attachDocument, detachFile, patchDraft } from '../api/forms.real';
+import { fileLabels } from '../api/download';
+import { DocumentActions } from './DocumentPreview';
+import { FileUpload } from './FileUpload';
 import { useAuth } from '../auth/AuthContext';
 import { CertificatePanel } from './AuthorCertificatePage';
 import type { WizardData, Coauthor, Field, Form, FormReturn } from '../types';
@@ -144,25 +147,26 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
       move(step + 1);
     });
   }
-  function attachment(kind: 'material' | 'abstract', label: string) {
+  function attachment(kind: 'material' | 'abstract' | 'research', label: string) {
     if (!form) return null;
-    const existing = form.files.find(f => f.type === kind);
-    return <div className="form-row"><label className="form-row">
-      {label}
-      {existing && <span className="file-item">Загружен файл {existing.name} · выберите другой для замены</span>}
-      <input type="file" accept={kind === 'material' ? '.doc,.docx' : '.pdf,.jpg,.jpeg,.png'} onChange={e => {
-        const file = e.target.files?.[0];
-        e.target.value = '';
-        if (!file) return;
-        if (existing && kind === 'material' && currentCertificate(form) &&
-          !confirm('При замене материала потребуется новая справка. Продолжить?')) return;
-        run(async () => applyResponse(await uploadFile(form.id, file, kind, form.revision)));
-      }} />
-    </label>
-      {!USE_MOCK && existing && <button type="button" className="remove-button" disabled={busy}
-        onClick={() => {
-          if (confirm('Убрать файл из заявки?')) run(async () => applyResponse(await detachFile(form.id, existing.id)));
-        }}>Убрать из заявки</button>}
+    const existing = form.files.filter(f => f.type === kind);
+    const multi = kind === 'research';
+    const accept = multi ? '.doc,.docx,.pdf,.jpg,.jpeg,.png' : kind === 'material' ? '.doc,.docx' : '.pdf,.jpg,.jpeg,.png';
+    const controls = { busy, setBusy, accept, onChange: applyResponse };
+    return <div className="form-row">
+      {existing.map(file => <div className="file-item" key={file.id}>
+        <DocumentActions id={form.id} doc={{ ...file, label: fileLabels[kind] + ' · прикреплено' }} load={downloadFile} />
+        {multi && <FileUpload {...controls} label="Заменить вложение"
+          upload={next => attachDocument(form.id, next, kind, file.id)} />}
+        {!USE_MOCK && <button type="button" className="remove-button" disabled={busy}
+          onClick={() => {
+            if (confirm('Убрать файл из заявки?')) run(async () => applyResponse(await detachFile(form.id, file.id)));
+          }}>Убрать из заявки</button>}
+      </div>)}
+      <FileUpload {...controls} key={kind + existing.map(f => f.id).join(',')}
+        label={label + (existing.length && !multi ? ' · выберите другой файл для замены' : '')}
+        confirmReplace={!!existing.length && kind === 'material' && !!currentCertificate(form)}
+        upload={file => multi ? attachDocument(form.id, file, kind) : uploadFile(form.id, file, kind, form.revision)} />
     </div>;
   }
   if (loading) return <div className="loader">Загрузка заявки…</div>;
@@ -296,6 +300,7 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
         <h2>Комплект документов</h2>
         <small>Только вымышленные материалы. До 30 МБ на файл. Загрузки сохраняются сразу.</small>
         {attachment('material', 'Материал Word (.doc, .docx) *')}
+        {!USE_MOCK && attachment('research', 'Дополнительный материал (DOC, DOCX, PDF, PNG, JPEG)')}
         {foreign && <>
           <div className="summary">Включите в русский реферат перевод названия «{data.russian_title}» и всех авторов:
             {' '}{[author, ...data.coauthors.map(c => c.full_name)].map(initials).join(', ')}. Тезисы требуют отдельного согласования.</div>

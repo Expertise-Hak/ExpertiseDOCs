@@ -1,4 +1,5 @@
 import { adaptForm } from './forms.real';
+import { downloadDocument } from './files.real';
 import { apiRequest } from './client';
 import type { Form, FormReturn } from '../types';
 import type { SecretaryApi } from './secretary.interface';
@@ -23,7 +24,7 @@ export const secretaryReal: SecretaryApi = {
     return items.filter(f => !['draft','rejected','withdrawn'].includes(f.status)).map(adapt);
   },
   async get(id) {
-    const f = adapt(await apiRequest<Form>('/secretary/forms/' + id));
+    const f = adapt(await apiRequest<Form>('/secretary/forms/' + id, { cache: 'no-store' }));
     f.returns = await apiRequest<FormReturn[]>('/secretary/forms/' + id + '/returns');
     return f;
   },
@@ -42,9 +43,9 @@ export const secretaryReal: SecretaryApi = {
     throw Error('Нет полного контракта для этой операции');
   },
   async download(id, fileId) {
-    const f = await secretaryReal.get(id);
-    if (!f.files.some(x => x.id === fileId)) throw Error('Нет доступа к файлу');
-    return apiRequest<Blob>('/files/' + fileId, { headers: { Accept: 'application/octet-stream' } });
+    const f = adapt(await apiRequest<Form>('/secretary/forms/' + id, { cache: 'no-store' }));
+    if (f.id !== id || !f.files.some(x => x.id === fileId)) throw Error('Нет доступа к файлу');
+    return downloadDocument(fileId);
   },
   async exportRegistry() { throw Error('Контракт экспорта пока не согласован'); },
 };

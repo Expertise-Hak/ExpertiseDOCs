@@ -140,12 +140,15 @@ export function memoError(previous: Memo, next: Memo) {
   return '';
 }
 
-export async function checkFile(file: File, kind: UploadKind) {
+export async function checkFile(file: File, kind: UploadKind | 'research' | 'theses') {
   if (!file.size || file.size > 30 * 1024 * 1024) throw Error('Нужен непустой файл до 30 МБ');
-  const ext = file.name.toLowerCase().split('.').pop();
-  const data = new Uint8Array(await file.arrayBuffer());
+  const ext = /^.+\.([^.]+)$/.exec(file.name.toLowerCase())?.[1];
+  if (kind === 'theses' && ext !== 'doc' && ext !== 'docx' && ext !== 'pdf')
+    throw Error('Выберите DOC, DOCX или PDF');
+  // FastAPI checks extension and content, not the browser-provided MIME.
+  const data = new Uint8Array(await file.slice(0, ext === 'docx' ? file.size : 8).arrayBuffer());
   const starts = (...bytes: number[]) => bytes.every((b, i) => data[i] === b);
-  if (kind === 'material') {
+  if (kind === 'material' || ((kind === 'research' || kind === 'theses') && (ext === 'doc' || ext === 'docx'))) {
     if (ext === 'doc' && starts(208,207,17,224,161,177,26,225)) return;
     if (ext === 'docx' && starts(80,75,3,4)) {
       // Inspect ZIP central directory names without decompressing the document.

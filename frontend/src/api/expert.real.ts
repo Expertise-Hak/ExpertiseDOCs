@@ -3,6 +3,7 @@ import type { Form } from '../types';
 import type { ExpertApi } from './expert.interface';
 import { formDocuments } from './expertRules';
 import { adaptForm } from './forms.real';
+import { downloadDocument } from './files.real';
 
 export interface ReviewOption {
   id: number;
@@ -36,7 +37,7 @@ export const expertReal: ExpertApi = {
     })));
   },
   async get(id) {
-    const data = await apiRequest<{ assignment_id: number; form: Form }>('/expert/assignments/' + id);
+    const data = await apiRequest<{ assignment_id: number; form: Form }>('/expert/assignments/' + id, { cache: 'no-store' });
     if (data.assignment_id !== id) throw Error('Получено другое назначение. Обновите список.');
     const form = adaptForm(data.form);
     return { id, form, documents: formDocuments(form) };
@@ -44,7 +45,7 @@ export const expertReal: ExpertApi = {
   async preview(id, fileId) {
     const card = await expertReal.get(id);
     if (!card.documents.some(d => d.id === fileId)) throw new ApiError(403, 'FORBIDDEN', 'Нет доступа к документу');
-    return apiRequest<Blob>('/files/' + fileId + '?preview=true', { headers: { Accept: 'application/octet-stream' } });
+    return downloadDocument(fileId);
   },
   async approve() {
     throw Error('Нет серверного контракта проверки полномочий и утверждения версии ЭЗ');
