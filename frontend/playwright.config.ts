@@ -1,0 +1,31 @@
+import { defineConfig, devices } from '@playwright/test';
+
+const demoUrl = 'http://127.0.0.1:15173';
+const liveUrl = process.env.TEST_LIVE_URL;
+
+export default defineConfig({
+  testDir: './e2e',
+  timeout: 90_000,
+  forbidOnly: !!process.env.CI,
+  workers: 1,
+  reporter: [
+    ['list'],
+    ['html', { open: 'never' }],
+    ['junit', { outputFile: 'test-results/playwright.xml' }],
+  ],
+  use: {
+    ...devices['Desktop Chrome'],
+    trace: 'retain-on-failure',
+    screenshot: 'only-on-failure',
+  },
+  projects: [
+    { name: 'demo', testMatch: '**/demo.spec.ts', use: { baseURL: demoUrl } },
+    ...(liveUrl ? [{ name: 'live', testMatch: '**/live.spec.ts', use: { baseURL: liveUrl } }] : []),
+  ],
+  webServer: {
+    command: 'npm run dev -- --host 127.0.0.1 --port 15173 --strictPort',
+    env: { VITE_USE_MOCK: 'true' },
+    url: demoUrl,
+    reuseExistingServer: false,
+  },
+});

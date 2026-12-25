@@ -12,33 +12,36 @@ permissions:
 jobs:
   integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Generate test environment
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend test dependencies
+        working-directory: frontend
         run: |
-          echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
-          echo "SECRET_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+          npm ci
+          npx playwright install --with-deps chromium
 
-      - name: Validate Docker Compose
-        run: docker compose config --quiet
+      - name: Build, start and test isolated stack
+        run: bash scripts/test.sh
 
-      - name: Build and start containers
-        run: docker compose up -d --build --wait --wait-timeout 120
-
-      - name: Check backend
-        run: curl -fsS -o /dev/null http://localhost:8000/openapi.json
-
-      - name: Check frontend
-        run: curl -fsS -o /dev/null http://localhost:3000/
-
-      - name: Show logs on failure
-        if: failure()
-        run: docker compose logs
-
-      - name: Cleanup
+      - name: Publish test reports and diagnostics
         if: always()
-        run: docker compose down -v
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-test-results
+          path: |
+            test-results/
+            frontend/test-results/
+            frontend/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
