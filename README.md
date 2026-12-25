@@ -15,27 +15,37 @@ npm run dev --prefix frontend
 
 ## Запуск с FastAPI
 
-Требуются Docker с Compose и Node.js 22. Создайте локальный `.env` из шаблона и заполните `POSTGRES_PASSWORD` и `SECRET_KEY` случайными значениями. Для пароля PostgreSQL используйте символы, допустимые в URL без экранирования, например шестнадцатеричную строку.
+Скопируйте `.env.example` в `.env` и заполните `POSTGRES_PASSWORD` и `SECRET_KEY` случайными значениями. Для пароля PostgreSQL используйте символы, допустимые в URL без экранирования, например результат `openssl rand -hex 24`.
 
 ```bash
-cp .env.example .env
-openssl rand -hex 24 # Значение POSTGRES_PASSWORD
-openssl rand -hex 32 # Значение SECRET_KEY
+docker compose up -d --build --wait
 ```
 
-После заполнения файла запустите API и клиент из корня проекта.
+- Фронтенд доступен на [localhost:3000](http://localhost:3000) и обращается к FastAPI через свой Nginx.
+- Бэкенд применяет ожидающие SQL-миграции перед запуском FastAPI. Через [Swagger UI](http://localhost:3000/docs) можно зарегистрировать автора запросом `POST /register`.
+- Для разработки с Vite используйте `VITE_USE_MOCK=false npm run dev --prefix frontend`. Адрес FastAPI при необходимости переопределяется через `VITE_API_PROXY_TARGET`.
+- Чистая база содержит начальные роли. Для работы мастера заявок загрузите утверждённые направления в справочник `fields`. [Покрытие сценариев по ролям](docs/migration.md#покрытие-сценариев).
+
+## HTTPS
+
+Порядок такой же, как в `med-sanatoriums-search`. Укажите домен, направленный на сервер, и откройте порты 80 и 443. В `.env` установите `DOMAIN`, `COMPOSE_PROFILES=web` и `NGINX_CONF=bootstrap`.
 
 ```bash
-docker compose up --build --wait
-npm ci --prefix frontend
-VITE_USE_MOCK=false npm run dev --prefix frontend
+docker compose up -d --build
+curl -I http://expertise.example.org
+docker compose run --rm --entrypoint certbot certbot certonly \
+  --webroot -w /var/www/certbot -d expertise.example.org \
+  --email admin@example.org --agree-tos --no-eff-email --staging
 ```
 
-- Клиент доступен по адресу [http://localhost:5173](http://localhost:5173).
-- Через [Swagger UI](http://localhost:8000/docs) можно зарегистрировать автора запросом `POST /register`, затем войти с этой учётной записью из клиента.
-- Для другого адреса API задайте `VITE_API_PROXY_TARGET` при запуске Vite. Для сборки под реальный API задайте `VITE_USE_MOCK=false` также при сборке. При развёртывании статических файлов нужен прокси к API на том же origin.
-- Чистая база содержит начальные роли. Для заполнения заявки в реальном интерфейсе администратору базы нужно загрузить утверждённые направления в справочник `fields`.
-- Доступность операций по ролям описана в [матрице сценариев](docs/migration.md#покрытие-сценариев).
+Подставьте свой домен и email. Вход в приложение проверяйте после переключения на HTTPS. После успешной проверки выпуска повторите выпуск с `--force-renewal` вместо `--staging`, установите `NGINX_CONF=templates` и пересоздайте внешний Nginx.
+
+```bash
+docker compose up -d --force-recreate nginx
+docker compose run --rm --entrypoint certbot certbot renew --dry-run
+```
+
+Контейнер Certbot проверяет продление раз в шесть часов. Nginx перечитывает сертификаты с таким же интервалом.
 
 ## Сборка и тесты
 
