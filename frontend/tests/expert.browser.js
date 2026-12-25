@@ -220,7 +220,7 @@ export async function testExpert() {
   const original = window.fetch;
   try {
     window.fetch = async url => url==='/expert/assignments' ? Response.json([{assignment_id:700}]) :
-      url==='/expert/assignments/700' ? Response.json({form:card.form}) : Response.json({detail:'Отказ'},{status:403});
+      url==='/expert/assignments/700' ? Response.json({assignment_id:700,form:card.form}) : Response.json({detail:'Отказ'},{status:403});
     check((await expertReal.list())[0].id===700,'assignment id differs from form id');
     await deny(()=>expertReal.get(55),403);
     await deny(()=>expertReal.execute(id,1,sign),/Сервер/);

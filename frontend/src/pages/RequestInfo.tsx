@@ -3,7 +3,7 @@ import { typeLabel, workingDays } from '../api/authorRules';
 import { STATUS_TONES, STATUS_LABELS } from './formStatus';
 
 export function Status({ f }: { f: Form }) {
-  return <span className={'status-badge tone-' + STATUS_TONES[f.status]}>{STATUS_LABELS[f.status]}</span>;
+  return <span className={'status-badge tone-' + STATUS_TONES[f.status]}>{f.status_label || STATUS_LABELS[f.status] || f.status}</span>;
 }
 
 export function Deadline({ f }: { f: Form }) {

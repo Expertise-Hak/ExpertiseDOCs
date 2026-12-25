@@ -1,7 +1,8 @@
 import { DateField } from './DateField';
 import { dateError, emailError } from '../api/validation';
 import { useFieldError } from './useFieldError';
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
+import { createConclusionDraft } from '../api/secretary.real';
 import { acceptanceError, checks, demoLimits, exclusion, expertName, experts, last, opinions,
   reasons, registered, routeFor, suggest, teamError } from '../api/secretaryRules';
 import { USE_MOCK } from '../api/client';
@@ -13,6 +14,34 @@ import type { Command } from '../api/secretary.interface';
 export interface ActionProps {
   f: Form;
   run: (cmd: Command, confirmation?: string) => void;
+}
+
+export function ConclusionDraft({ id }: { id: number }) {
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [version, setVersion] = useState<number>();
+  const [error, setError] = useState('');
+  const pending = useRef(false);
+  async function save() {
+    if (pending.current || !text.trim() || !confirm('Создать новую версию черновика заключения?')) return;
+    pending.current = true;
+    setBusy(true);
+    setError('');
+    try { setVersion(await createConclusionDraft(id, text)); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Не удалось сохранить черновик'); }
+    finally { pending.current = false; setBusy(false); }
+  }
+  return <section className="request-card">
+    <h2>Черновик заключения</h2>
+    <p className="hint-text">Сервер создаёт новую версию. Чтение мнений, повторное открытие черновика, регистрация и утверждение пока недоступны.</p>
+    <label className="form-row">Текст заключения *
+      <textarea required value={text} disabled={busy} onChange={e => { setText(e.target.value); setVersion(undefined); }} />
+    </label>
+    <button className="save-draft-button" disabled={busy || !text.trim() || version !== undefined} onClick={save}>
+      {busy ? 'Сохранение…' : 'Создать черновик'}</button>
+    {version !== undefined && <p role="status">Сохранён черновик версии {version}</p>}
+    {error && <p role="alert" className="error">{error}</p>}
+  </section>;
 }
 
 export function Inspection({ f, run }: ActionProps) {
@@ -28,6 +57,7 @@ export function Inspection({ f, run }: ActionProps) {
   const dirty = !saved || saved.note !== note || paper !== saved.originals ||
     items.some(([key]) => !!marks[key] !== !!saved.marks[key]);
   const issueId = useId();
+  const reasonField = useFieldError(reason.trim().length < 3 ? 'Укажите не менее трёх символов' : '');
   const issue = acceptanceError(f, { marks, version: f.version ?? 0 });
   return <>
     {USE_MOCK && <section className="request-card">
@@ -53,15 +83,17 @@ export function Inspection({ f, run }: ActionProps) {
     <section className="request-card">
       <h2>Возврат автору</h2>
       <label className="form-row">Причина возврата *
+        {!USE_MOCK ? <textarea required {...reasonField.props} minLength={3} maxLength={4000} value={reason} onChange={e => setReason(e.target.value)} /> :
         <select required value={reason} onChange={e => setReason(e.target.value)}>
           <option value="">Выберите причину…</option>
           {reasons.map(r => <option key={r}>{r}</option>)}
-        </select>
+        </select>}
       </label>
-      <label className="form-row">Пояснение автору
+      {USE_MOCK && <label className="form-row">Пояснение автору
         <textarea maxLength={3800} value={comment} onChange={e => setComment(e.target.value)} />
-      </label>
-      <button className="withdraw-button" disabled={!reason}
+      </label>}
+      {!USE_MOCK && reasonField.hint}
+      <button className="withdraw-button" disabled={!reason || (!USE_MOCK && reason.trim().length < 3)}
         onClick={() => run({ kind: 'return', reason, note: comment }, 'Вернуть автору с причиной «' + reason + '»?')}>Вернуть на доработку</button>
     </section>
   </>;

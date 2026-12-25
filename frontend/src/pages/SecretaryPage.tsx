@@ -9,7 +9,7 @@ import type { Form } from '../types';
 import { DashboardPage } from './DashboardPage';
 import { Status, Deadline, RecordInfo } from './RequestInfo';
 import { MemoPanel } from './MemoPanel';
-import { Assignment, ExternalReview, Inspection, Issue, Review } from './SecretaryActions';
+import { Assignment, ConclusionDraft, ExternalReview, Inspection, Issue, Review } from './SecretaryActions';
 
 function FileList({ f, download }: { f: Form; download: (id: number, name: string) => void }) {
   const cert = currentCertificate(f);
@@ -91,7 +91,12 @@ export function SecretaryPage() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [retry, setRetry] = useState<number>();
-  const rows = registry ? forms.filter(registered) : forms;
+  const [search, setSearch] = useState('');
+  const [status, setStatus] = useState('');
+  const [critical, setCritical] = useState(false);
+  const rows = registry ? forms.filter(registered) : USE_MOCK ? forms : forms.filter(f =>
+    (!status || f.status === status) && (!critical || f.is_critical) &&
+    [f.id, f.title, f.author_name, f.publication_place].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
 
   const pending = useRef(false);
   async function perform(task: () => Promise<void>) {
@@ -139,7 +144,7 @@ export function SecretaryPage() {
     if (selected) perform(async () => downloadBlob(await secretaryApi.download(selected.id, id), name));
   }
   return <>
-    <DashboardPage busy={busy} items={[false,true].map(value => ({
+    <DashboardPage busy={busy} items={(USE_MOCK ? [false,true] : [false]).map(value => ({
       label: value ? 'Реестр ЭЗ и архив' : 'Заявки', active: registry === value,
       action: () => { setRegistry(value); if (selected) load(); },
     }))} />
@@ -153,16 +158,27 @@ export function SecretaryPage() {
           <button className="save-draft-button" disabled={busy} onClick={() => load(selected?.id)}>Обновить</button>
         </div>
       </div>
-      {!USE_MOCK && <p>Реальный режим. Доступны реестр, карточка, файлы и возврат. Для остальных действий требуется полный серверный контракт.</p>}
+      {!USE_MOCK && !selected && <div className="request-actions">
+        <input type="search" aria-label="Поиск заявок" placeholder="Номер, автор, название или место публикации"
+          value={search} onChange={e => setSearch(e.target.value)} />
+        <select aria-label="Статус заявки" value={status} onChange={e => setStatus(e.target.value)}>
+          <option value="">Все статусы</option>
+          {[...new Map(forms.map(f => [f.status, f.status_label || f.status]))].map(([key,label]) =>
+            <option key={key} value={key}>{label}</option>)}
+          {status && !forms.some(f => f.status === status) && <option value={status}>{status}</option>}
+        </select>
+        <label><input type="checkbox" checked={critical} onChange={e => setCritical(e.target.checked)} /> Только критические</label>
+      </div>}
       {busy && <p role="status">Обработка…</p>}
       {notice && <p role="status" className="sec-notice">{notice}</p>}
       {error && <div role="alert" className="error">{error} <button className="back-button" onClick={() => load(retry)}>Обновить данные</button></div>}
       <fieldset disabled={busy}>
         {!selected ? <>
-          {!busy && !error && !rows.length && <p className="empty-state">{registry ? 'Утверждённых ЭЗ пока нет' : 'Нет поступивших заявок'}</p>}
+          {!busy && !error && !rows.length && <p className="empty-state">{registry ? 'Утверждённых ЭЗ пока нет' :
+            forms.length ? 'По выбранным условиям заявок нет' : 'Нет поступивших заявок'}</p>}
           <div className="requests-list">{rows.map(f => <button key={f.id} className="request-row" onClick={() => load(f.id)}>
             <span className="request-row-main">
-              <span className="request-id">№{f.id} · {f.author_name} · {f.version && f.version > 1 ? 'Повторная подача v' + f.version : 'Первичная подача'}</span>
+              <span className="request-id">№{f.id} · {f.author_name}{f.version && (f.version > 1 ? ' · Повторная подача v' + f.version : ' · Первичная подача')}</span>
               <span className="request-title">{f.title || 'Без названия'}</span>
               {disputed(f) && <span className="critical">Несогласие с ЭЗ</span>}
               {registry ? <small>ЭЗ №{f.office?.registration?.number} от {f.office?.registration?.date} · v{f.conclusion?.version}</small>
@@ -175,7 +191,11 @@ export function SecretaryPage() {
           {selected.status === 'rejected' && <p className="sec-notice">Ожидается доработка автора. Показана последняя поданная версия.</p>}
           <RecordInfo f={selected} />
           <FileList f={selected} download={download} />
-          {['submitted','values_check'].includes(selected.status) && <Inspection f={selected} run={run} />}
+          {!USE_MOCK && ['submitted','values_check'].includes(selected.status) &&
+            <p className="hint-text">Проверка и приём недоступны. Сервер не передаёт секретарю данные подписанной справки и полного чек-листа.</p>}
+          {!USE_MOCK && selected.status === 'accepted' && <p className="hint-text">Назначение комиссии недоступно. Сервер пока не предоставляет список доступных экспертов и полномочия председателя.</p>}
+          {!USE_MOCK && selected.status === 'awaiting_approvement' && <ConclusionDraft id={selected.id} />}
+          {(['submitted','values_check'].includes(selected.status) || (!USE_MOCK && selected.status === 'accepted')) && <Inspection f={selected} run={run} />}
           {USE_MOCK && <>
             {selected.status === 'accepted' && <Assignment f={selected} run={run} />}
             {['under_review','collected'].includes(selected.status) && <Review f={selected} run={run} />}

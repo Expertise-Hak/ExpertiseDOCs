@@ -1,10 +1,9 @@
-import { draftError } from './authorRules';
-import { allStudents } from './authorRules';
+import { draftError, allStudents, checkFile, editable } from './authorRules';
 import { apiRequest } from './client';
 import type { FormsApi } from './forms.interface';
 import type { Certificate, Field, Form, FormDraft, FormReturn } from '../types';
 
-// DTOs observed in app/schemes.py (4d6a249). Keep wire names out of UI.
+// AuthorCertificateResponse in backend/app/schemes.py.
 interface WireCertificate {
   id: number;
   version: number;
@@ -23,18 +22,25 @@ interface WireCertificate {
 
 const wireType = (type: string | null) => type === 'thesis' ? 'theses' : type || null;
 
-function adaptForm(form: Form): Form {
-  return { ...form, type: form.type === 'theses' ? 'thesis' : form.type };
+export function adaptForm(form: Form): Form {
+  if (!Number.isInteger(form.id) || !Array.isArray(form.files) || !Array.isArray(form.coauthors) ||
+      typeof form.status !== 'string') throw Error('Сервер вернул неполные данные заявки');
+  return {
+    ...form, type: form.type === 'theses' ? 'thesis' : form.type,
+    print_sheets: form.print_sheets == null ? null : String(form.print_sheets),
+    author_organization: form.author_organization ?? undefined,
+    history: form.history?.map(event => ({ ...event, actor_id: event.actor_id ?? undefined, comment: event.comment ?? undefined })),
+  };
 }
 
 async function withCertificates(form: Form): Promise<Form> {
   const versions = await apiRequest<WireCertificate[]>(`/forms/${form.id}/certificate`);
   const certificates = versions.sort((a, b) => a.version - b.version).map((c, i): Certificate => ({
-    id: c.id, version: c.version, created_at: c.audit[0]?.created_at, generation_ms: c.generation_ms,
+    id: c.id, version: c.version, created_at: c.audit?.[0]?.created_at, generation_ms: c.generation_ms,
     pdf: c.pdf_file_id, docx: c.docx_file_id, signed_by: c.signed_by_name ?? undefined,
     signed_at: c.signed_at ?? undefined,
     scan: c.scan_file_id ? { id: c.scan_file_id, name: 'Скан справки v' + c.version } : undefined,
-    valid: i === versions.length - 1 && c.title === form.title &&
+    valid: i === versions.length - 1 && c.title.trim() === form.title?.trim() &&
       c.material_type === wireType(form.type) && Number(c.print_sheets) === Number(form.print_sheets),
   }));
   return { ...adaptForm(form), certificates, russian_title: versions[versions.length - 1]?.russian_title ?? '' };
@@ -44,6 +50,14 @@ function wireDraft(d: FormDraft) {
   const issue = draftError(d);
   if (issue) throw Error(issue);
   if (d.original_id) throw Error('API повторной экспертизы не согласован');
+  if (d.title.length > 1000 || d.publication_place.length > 500 || d.author_organization.length > 500 ||
+      d.field.length > 255 || d.editor.length > 255 || d.language.length > 50)
+    throw Error('Проверьте длину названия (до 1000), места публикации и организации (до 500), направления и редактора (до 255), языка (до 50).');
+  if (d.print_sheets && (!/^\d{1,6}(\.\d{1,2})?$/.test(d.print_sheets) || Number(d.print_sheets) <= 0))
+    throw Error('Укажите положительный объём до 999999,99 печатного листа');
+  if (d.coauthors.some(c => c.full_name.trim().length < 2 || c.full_name.length > 255 ||
+      c.organization.length > 255 || c.work_position.length > 255))
+    throw Error('Проверьте данные соавторов. ФИО от 2 символов, каждое поле до 255 символов.');
   return {
     title: d.title, type: wireType(d.type), field: d.field || null,
     author_organization: d.author_organization, language: d.language,
@@ -61,7 +75,17 @@ async function unsupported(): Promise<never> {
 
 export const formsApiReal: FormsApi = {
   listFields: () => apiRequest<Field[]>('/fields'),
-  listMyForms: () => apiRequest<Form[]>('/forms').then(rows => rows.map(adaptForm)),
+  async listMyForms() {
+    const forms = new Map<number, Form>();
+    const limit = 100;
+    for (let skip = 0; ; skip += limit) {
+      const page = await apiRequest<Form[]>(`/forms?skip=${skip}&limit=${limit}`);
+      const before = forms.size;
+      for (const row of page) forms.set(row.id, adaptForm(row));
+      if (page.length < limit) return [...forms.values()];
+      if (forms.size === before) throw Error('Не удалось получить следующую страницу заявок');
+    }
+  },
   getForm: (id) => apiRequest<Form>(`/forms/${id}`).then(withCertificates),
   createForm: (data) =>
     apiRequest<Form>('/forms', { method: 'POST', body: JSON.stringify(wireDraft(data)) }).then(adaptForm),
@@ -70,8 +94,9 @@ export const formsApiReal: FormsApi = {
   submitForm: (id, _revision, confirmed) =>
     apiRequest<Form>(`/forms/${id}/submit`, {
       method: 'POST', body: JSON.stringify({ confirm_completeness: confirmed }),
-    }),
+    }).then(adaptForm),
   async uploadFile(id, file, type, _revision, certificateId) {
+    await checkFile(file, type);
     const fd = new FormData();
     fd.append('file', file);
     if (type === 'certificate_scan') {
@@ -79,8 +104,10 @@ export const formsApiReal: FormsApi = {
       await apiRequest(`/forms/${id}/certificate/${certificateId}/scan`, { method: 'POST', body: fd });
       return formsApiReal.getForm(id);
     }
-    const form = await formsApiReal.getForm(id);
-    const stored = await apiRequest<{ id: number }>(`/files?type=${type}`, { method: 'POST', body: fd });
+    const form = await apiRequest<Form>(`/forms/${id}`).then(adaptForm);
+    if (!editable(form)) throw Error('Заявка больше не доступна для редактирования');
+    const stored = await apiRequest<{ id: number }>(`/files?type=${type}`, { method: 'POST', body: fd }, 201);
+    if (!Number.isInteger(stored.id)) throw Error('Сервер не подтвердил загрузку файла');
     const file_ids = [...form.files.filter(x => x.type !== type).map(x => x.id), stored.id];
     return apiRequest<Form>(`/forms/${id}`, { method: 'PATCH', body: JSON.stringify({ file_ids }) }).then(withCertificates);
   },
@@ -107,3 +134,22 @@ export const formsApiReal: FormsApi = {
   withdrawForm: unsupported,
   updateMemo: unsupported,
 };
+
+// PATCH changes the attachment list. It does not delete the file from storage.
+export async function detachFile(id: number, fileId: number) {
+  const form = await apiRequest<Form>(`/forms/${id}`).then(adaptForm);
+  if (!editable(form) || !form.files.some(f => f.id === fileId && ['material','abstract'].includes(f.type)))
+    throw Error('Вложение недоступно для удаления. Обновите заявку.');
+  const file_ids = form.files.filter(f => f.id !== fileId).map(f => f.id);
+  return apiRequest<Form>(`/forms/${id}`, { method: 'PATCH', body: JSON.stringify({ file_ids }) }).then(withCertificates);
+}
+
+export async function attachTheses(id: number, file: File) {
+  if (!/\.(docx?|pdf)$/i.test(file.name)) throw Error('Выберите DOC, DOCX или PDF');
+  await checkFile(file, /\.pdf$/i.test(file.name) ? 'abstract' : 'material');
+  const body = new FormData();
+  body.append('file', file);
+  const stored = await apiRequest<{ id: number }>('/files?type=theses', { method: 'POST', body }, 201);
+  if (!Number.isInteger(stored.id)) throw Error('Сервер не подтвердил загрузку тезисов');
+  return apiRequest<Form>(`/forms/${id}/files/${stored.id}`, { method: 'POST' }).then(withCertificates);
+}

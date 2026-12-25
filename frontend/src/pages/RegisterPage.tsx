@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { register } from '../api/auth';
+import { useAuth } from '../auth/AuthContext';
 import { ApiError } from '../api/client';
 import { emailError } from '../api/validation';
 import type { RegisterRequest } from '../types';
@@ -37,7 +38,8 @@ function registrationError(error: unknown): { fields?: Issues; message?: string 
   return { message: 'Не удалось подтвердить регистрацию. Попробуйте войти или повторите попытку позже.' };
 }
 
-export function RegisterPage({ onRegistered }: { onRegistered: (email: string) => void }) {
+export function RegisterPage({ onManualLogin }: { onManualLogin: (email: string) => void }) {
+  const { signIn } = useAuth();
   const [values, setValues] = useState<RegisterRequest>({ full_name: '', email: '', password: '' });
   const [visible, setVisible] = useState(false);
   const [server, setServer] = useState<Issues>({});
@@ -79,7 +81,12 @@ export function RegisterPage({ onRegistered }: { onRegistered: (email: string) =
     setMessage('');
     try {
       const user = await register(values);
-      onRegistered(user.email);
+      try {
+        await signIn(user.email, values.password, user.id);
+        history.replaceState(null, '', location.pathname + location.search);
+      } catch {
+        onManualLogin(user.email);
+      }
     } catch (error) {
       const result = registrationError(error);
       setServer(result.fields ?? {});
