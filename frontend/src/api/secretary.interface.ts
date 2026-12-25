@@ -62,7 +62,7 @@ export interface Office {
   archive?: { at: string; until: string; version: number };
 }
 
-export type CheckInput = Pick<Check, 'marks' | 'originals' | 'note'>;
+export type CheckInput = Pick<Check, 'marks' | 'originals' | 'note'> & { certificateId?: number };
 
 export type Command =
   | ({ kind: 'check' } & CheckInput)

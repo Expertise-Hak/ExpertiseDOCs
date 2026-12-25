@@ -53,14 +53,17 @@ export function Inspection({ f, run }: ActionProps) {
   const [reason, setReason] = useState('');
   const [comment, setComment] = useState('');
   const items = checks(f);
-  const inspection = { marks, originals: paper, note };
+  const cert = f.certificates?.[0];
+  const inspection = { marks, originals: paper, note, certificateId: cert?.id };
   const dirty = !saved || saved.note !== note || paper !== saved.originals ||
     items.some(([key]) => !!marks[key] !== !!saved.marks[key]);
   const issueId = useId();
   const reasonField = useFieldError(reason.trim().length < 3 ? 'Укажите не менее трёх символов' : '');
-  const issue = acceptanceError(f, { marks, version: f.version ?? 0 });
+  const issue = USE_MOCK ? acceptanceError(f, { marks, version: f.version ?? 0 })
+    : !cert?.signed_at || !cert.scan ? 'Нужны подписанная справка и скан'
+    : items.some(([key]) => !marks[key]) ? 'Завершите проверку комплекта' : '';
   return <>
-    {USE_MOCK && <section className="request-card">
+    {(USE_MOCK || (f.revision && cert && f.status !== 'accepted')) && <section className="request-card">
       <h2>Проверка комплекта · v{f.version}</h2>
       <p className="hint-text">Отметьте все обязательные пункты. При приёме проверка сохранится автоматически.</p>
       {items.map(([key, label]) => <label key={key} className="sec-check">
@@ -70,13 +73,13 @@ export function Inspection({ f, run }: ActionProps) {
       <label className="sec-check sec-divider"><input type="checkbox" checked={paper}
         onChange={e => setPaper(e.target.checked)} /> Бумажные оригиналы получены (отдельная отметка)</label>
       <label className="form-row">Внутреннее замечание
-        <textarea value={note} onChange={e => setNote(e.target.value)} />
+        <textarea maxLength={4000} value={note} onChange={e => setNote(e.target.value)} />
       </label>
       <div className="request-actions">
         <button className="save-draft-button" disabled={!dirty}
           onClick={() => run({ kind: 'check', ...inspection })}>Сохранить проверку</button>
         <button className="new-request-button" disabled={!!issue} aria-describedby={issue ? issueId : undefined}
-          onClick={() => run({ kind: 'accept', inspection: dirty ? inspection : undefined }, 'Принять проверенную заявку №' + f.id + '?')}>Принять заявку</button>
+          onClick={() => run({ kind: 'accept', inspection: dirty || !USE_MOCK ? inspection : undefined }, 'Принять проверенную заявку №' + f.id + '?')}>Принять заявку</button>
       </div>
       {issue && <small id={issueId} role="status" className="hint-text">{issue}</small>}
     </section>}
