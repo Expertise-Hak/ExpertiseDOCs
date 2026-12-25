@@ -206,6 +206,12 @@ button:active:enabled, a.back-button:active { background: var(--border); }
 }
 .login-card > * { min-width: 0; }
 .login-button { min-height: var(--control-height); }
+.register-password {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+}
+.register-password button { padding-inline: var(--space-2); font-size: var(--font-small); }
 .demo-hint { border-left: 3px solid var(--brand-amber); padding-left: var(--space-3); }
 .demo-accounts { max-height: 16rem; overflow: auto; padding: var(--space-2); }
 .demo-accounts button { width: 100%; text-align: left; font-weight: 500; font-size: var(--font-small); }

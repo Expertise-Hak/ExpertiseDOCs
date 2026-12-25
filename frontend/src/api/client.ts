@@ -17,6 +17,7 @@ export class ApiError extends Error {
     public status: number,
     public code: string,
     message: string,
+    public fields: string[] = [],
   ) {
     super(message);
     this.name = 'ApiError';
@@ -38,6 +39,7 @@ export function expireSession(): never {
 export async function apiRequest<T>(
   path: string,
   options: RequestInit = {},
+  expectedStatus?: number,
 ): Promise<T> {
   const token = getToken();
   const headers = new Headers(options.headers);
@@ -74,7 +76,15 @@ export async function apiRequest<T>(
     const nested = detail && typeof detail === 'object' && 'message' in detail ? detail.message : undefined;
     const message = [detail, nested, body.message].find((v): v is string => typeof v === 'string');
     const code = typeof body.error === 'string' ? body.error : typeof detail === 'string' ? detail : 'HTTP_ERROR';
-    throw new ApiError(response.status, code, message ?? 'Ошибка ' + response.status);
+    // Keep only field names. Pydantic's input can contain passwords.
+    const fields = Array.isArray(detail) ? detail.flatMap(issue => {
+      const loc = issue?.loc;
+      return Array.isArray(loc) && loc[0] === 'body' && typeof loc[1] === 'string' ? [loc[1]] : [];
+    }) : [];
+    throw new ApiError(response.status, code, message ?? 'Ошибка ' + response.status, fields);
+  }
+  if (expectedStatus !== undefined && response.status !== expectedStatus) {
+    throw new ApiError(response.status, 'INVALID_RESPONSE', 'Неожиданный ответ сервера');
   }
 
   return payload as T;
