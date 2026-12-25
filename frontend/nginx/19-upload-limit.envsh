@@ -1,0 +1,15 @@
+#!/bin/sh
+
+upload_size_mib=${MAX_UPLOAD_SIZE_MIB:-30}
+case "$upload_size_mib" in
+    0*|*[!0-9]*)
+        printf '%s\n' 'MAX_UPLOAD_SIZE_MIB must be a positive integer in MiB' >&2
+        exit 1
+        ;;
+esac
+
+# Reserve the same two MiB for multipart overhead as the API.
+export NGINX_UPLOAD_REQUEST_SIZE_MIB=$((upload_size_mib + 2))
+if [ -n "${NGINX_ENVSUBST_FILTER:-}" ]; then
+    export NGINX_ENVSUBST_FILTER="(${NGINX_ENVSUBST_FILTER})|^NGINX_UPLOAD_REQUEST_SIZE_MIB$"
+fi

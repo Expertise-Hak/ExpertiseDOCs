@@ -1,28 +1,24 @@
 import logging
-import os
 import re
-from hmac import compare_digest
 from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, Path, Request, UploadFile
-from fastapi.responses import StreamingResponse
-from fastapi.routing import APIRoute
-from fastapi.security import APIKeyHeader
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import UUID4, BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
-from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.formparsers import MultiPartException
 
+from app.auth import get_current_user
 from app.database import get_db
 from app.file_storage import FileStorage, get_file_storage, iter_body
+from app.tables import User
+from app.upload_limits import UploadLimitRoute, max_upload_size_mib, validate_file_size
 
 
 logger = logging.getLogger(__name__)
-MAX_FILE_SIZE = 30 * 1024 * 1024
-MAX_REQUEST_SIZE = 31 * 1024 * 1024
 MIME_TYPE = re.compile(r"[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+", re.IGNORECASE | re.ASCII)
 
 
@@ -30,7 +26,7 @@ class FileMetadata(BaseModel):
     id: UUID4 = Field(description="UUID файла для скачивания, замены и удаления.")
     filename: str = Field(description="Имя файла, переданное в multipart-поле file.")
     content_type: str = Field(description="MIME-тип файла, например application/pdf.")
-    size_bytes: int = Field(description="Размер содержимого файла в байтах.", ge=1, le=MAX_FILE_SIZE)
+    size_bytes: int = Field(description="Размер содержимого файла в байтах.", ge=1)
 
 
 class DeletedFile(BaseModel):
@@ -41,56 +37,19 @@ class ErrorResponse(BaseModel):
     detail: str = Field(description="Текст причины ошибки.")
 
 
-api_key_header = APIKeyHeader(
-    name="X-Files-API-Key",
-    description="Сервисный ключ доступа к файловому API.",
-    auto_error=False,
-)
-
-
-def require_file_api_key(key: str | None):
-    expected = os.getenv("FILES_API_KEY")
-    if not expected:
-        raise HTTPException(503, "Доступ к файловому API не настроен")
-    if key is None or not compare_digest(key.encode(), expected.encode()):
-        raise HTTPException(401, "Требуется действительный ключ X-Files-API-Key")
-
-
-class FileRoute(APIRoute):
+class S3FileRoute(UploadLimitRoute):
     def get_route_handler(self):
         handle = super().get_route_handler()
 
         async def handle_file_request(request: Request):
-            require_file_api_key(await api_key_header(request))
-            if request.method not in {"POST", "PUT"}:
+            try:
                 return await handle(request)
-
-            too_large = "Размер multipart-запроса превышает 31 МиБ"
-            length = request.headers.get("content-length", "0")
-            try:
-                content_length = int(length)
-            except ValueError as exc:
-                raise HTTPException(400, "Недопустимый Content-Length") from exc
-            if content_length > MAX_REQUEST_SIZE:
-                raise HTTPException(413, too_large)
-
-            received = 0
-
-            async def receive():
-                nonlocal received
-                message = await request.receive()
-                received += len(message.get("body", b""))
-                if received > MAX_REQUEST_SIZE:
-                    # The multipart parser closes its temporary files on this exception.
-                    raise MultiPartException(too_large)
-                return message
-
-            try:
-                return await handle(Request(request.scope, receive))
-            except StarletteHTTPException as exc:
-                if received > MAX_REQUEST_SIZE:
-                    raise HTTPException(413, too_large) from exc
-                raise
+            except RequestValidationError as exc:
+                errors = [
+                    f"{'.'.join(map(str, error['loc']))}: {error['msg']}"
+                    for error in exc.errors()
+                ]
+                return JSONResponse(status_code=422, content={"detail": "; ".join(errors)})
 
         return handle_file_request
 
@@ -100,12 +59,13 @@ def error(description: str):
 
 
 router = APIRouter(
-    prefix="/files",
-    tags=["Файлы"],
-    route_class=FileRoute,
-    dependencies=[Depends(api_key_header)],
+    prefix="/files/s3",
+    tags=["Файлы S3"],
+    route_class=S3FileRoute,
+    dependencies=[Depends(get_current_user)],
     responses={
-        401: error("Отсутствует или неверен сервисный ключ."),
+        401: error("Токен доступа недействителен."),
+        403: error("Отсутствует токен доступа или у пользователя нет доступа к API."),
         422: error("Ошибка валидации пути или данных запроса."),
         502: error("Ошибка обращения к Timeweb S3."),
         503: error("Файловый API не настроен или база блокировок недоступна."),
@@ -113,24 +73,24 @@ router = APIRouter(
 )
 upload_errors = {
     400: error("Некорректный multipart-запрос."),
-    413: error("Размер файла превышает 30 МиБ или размер multipart-запроса превышает 31 МиБ."),
+    413: error("Превышен лимит размера файла или multipart-запроса."),
 }
 not_found = {404: error("Файл с указанным UUID отсутствует.")}
 
 IncomingFile = Annotated[
     UploadFile,
-    File(description="Файл от 1 байта до 30 МиБ. Передайте имя в filename и MIME-тип в Content-Type части."),
+    File(description="Непустой файл. Лимит задаёт MAX_UPLOAD_SIZE_MIB. Имя передаётся в filename, MIME-тип в Content-Type части."),
 ]
 FileId = Annotated[UUID4, Path(description="UUID, полученный при загрузке файла.")]
 Storage = Annotated[FileStorage, Depends(get_file_storage)]
 Database = Annotated[Session, Depends(get_db)]
+CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
 def file_metadata(file_id: UUID, file: UploadFile) -> FileMetadata:
     if not file.size:
         raise HTTPException(422, "Файл пуст")
-    if file.size > MAX_FILE_SIZE:
-        raise HTTPException(413, "Размер файла превышает 30 МиБ")
+    validate_file_size(file.size, max_upload_size_mib())
     filename = file.filename or ""
     if (
         not filename.strip() or filename.strip() in {".", ".."}
@@ -148,8 +108,8 @@ def file_metadata(file_id: UUID, file: UploadFile) -> FileMetadata:
     return FileMetadata(id=file_id, filename=filename, content_type=content_type, size_bytes=file.size)
 
 
-def save_file(storage: FileStorage, file: UploadFile, metadata: FileMetadata):
-    storage.put(metadata.id, file.file, metadata.filename, metadata.content_type, metadata.size_bytes)
+def save_file(storage: FileStorage, owner_id: int, file: UploadFile, metadata: FileMetadata):
+    storage.put(owner_id, metadata.id, file.file, metadata.filename, metadata.content_type, metadata.size_bytes)
 
 
 def lock_file(db: Session, file_id: UUID):
@@ -169,9 +129,9 @@ def lock_file(db: Session, file_id: UUID):
     response_model=FileMetadata,
     responses=upload_errors,
 )
-def upload_file(file: IncomingFile, storage: Storage):
+def upload_file(file: IncomingFile, storage: Storage, user: CurrentUser):
     metadata = file_metadata(uuid4(), file)
-    save_file(storage, file, metadata)
+    save_file(storage, user.id, file, metadata)
     return metadata
 
 
@@ -198,8 +158,8 @@ def upload_file(file: IncomingFile, storage: Storage):
         **not_found,
     },
 )
-def download_file(file_id: FileId, storage: Storage):
-    obj = storage.get(file_id)
+def download_file(file_id: FileId, storage: Storage, user: CurrentUser):
+    obj = storage.get(user.id, file_id)
     filename = obj.get("Metadata", {}).get("filename", str(file_id))
     return StreamingResponse(
         iter_body(obj["Body"]),
@@ -220,11 +180,11 @@ def download_file(file_id: FileId, storage: Storage):
     response_model=FileMetadata,
     responses={**upload_errors, **not_found},
 )
-def replace_file(file_id: FileId, file: IncomingFile, storage: Storage, db: Database):
+def replace_file(file_id: FileId, file: IncomingFile, storage: Storage, db: Database, user: CurrentUser):
     metadata = file_metadata(file_id, file)
     lock_file(db, file_id)
-    storage.require_exists(file_id)
-    save_file(storage, file, metadata)
+    storage.require_exists(user.id, file_id)
+    save_file(storage, user.id, file, metadata)
     return metadata
 
 
@@ -234,7 +194,7 @@ def replace_file(file_id: FileId, file: IncomingFile, storage: Storage, db: Data
     description="Удаляет файл по UUID. Повторный вызов для того же UUID также возвращает успех.",
     response_model=DeletedFile,
 )
-def delete_file(file_id: FileId, storage: Storage, db: Database):
+def delete_file(file_id: FileId, storage: Storage, db: Database, user: CurrentUser):
     lock_file(db, file_id)
-    storage.delete(file_id)
+    storage.delete(user.id, file_id)
     return DeletedFile(id=file_id)

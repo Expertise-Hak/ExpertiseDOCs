@@ -21,10 +21,10 @@ class FileStorage:
         self.client = client
         self.bucket = bucket
 
-    def _call(self, operation: str, file_id: UUID, **kwargs):
+    def _call(self, operation: str, owner_id: int, file_id: UUID, **kwargs):
         try:
             return getattr(self.client, operation)(
-                Bucket=self.bucket, Key=f"{FILE_PREFIX}{file_id}", **kwargs
+                Bucket=self.bucket, Key=f"{FILE_PREFIX}{owner_id}/{file_id}", **kwargs
             )
         except ClientError as exc:
             code = exc.response.get("Error", {}).get("Code")
@@ -37,9 +37,10 @@ class FileStorage:
             logger.warning("S3 %s failed for %s (%s)", operation, file_id, type(exc).__name__)
         raise HTTPException(502, "Ошибка обращения к файловому хранилищу")
 
-    def put(self, file_id: UUID, body: BinaryIO, filename: str, content_type: str, size: int):
+    def put(self, owner_id: int, file_id: UUID, body: BinaryIO, filename: str, content_type: str, size: int):
         self._call(
             "put_object",
+            owner_id,
             file_id,
             Body=body,
             ContentLength=size,
@@ -47,14 +48,14 @@ class FileStorage:
             Metadata={"filename": quote(filename, safe="")},
         )
 
-    def require_exists(self, file_id: UUID):
-        self._call("head_object", file_id)
+    def require_exists(self, owner_id: int, file_id: UUID):
+        self._call("head_object", owner_id, file_id)
 
-    def get(self, file_id: UUID):
-        return self._call("get_object", file_id)
+    def get(self, owner_id: int, file_id: UUID):
+        return self._call("get_object", owner_id, file_id)
 
-    def delete(self, file_id: UUID):
-        self._call("delete_object", file_id)
+    def delete(self, owner_id: int, file_id: UUID):
+        self._call("delete_object", owner_id, file_id)
 
 
 def iter_body(body) -> Iterator[bytes]:
