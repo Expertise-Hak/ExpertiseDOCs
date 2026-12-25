@@ -1,3 +1,4 @@
+import { Start } from './Start';
 import { emailError } from '../api/validation';
 import { useFieldError } from './useFieldError';
 import { useEffect, useState } from 'react';
@@ -30,17 +31,9 @@ export function LoginPage() {
   }
 
   return (
-    <main className="login-page">
-      <div className="login-container">
-        <header className="login-header">
-          <h1>Экспертиза-Сириус</h1>
-        </header>
-        {signup ? <RegisterPage onManualLogin={registered} /> : <LoginForm created={created} />}
-        <footer className="login-footer">
-          <p>Научно-технологический университет «Сириус»</p>
-        </footer>
-      </div>
-    </main>
+    <Start>
+      {signup ? <RegisterPage onManualLogin={registered} /> : <LoginForm created={created} />}
+    </Start>
   );
 }
 
@@ -48,6 +41,7 @@ function LoginForm({ created }: { created: string }) {
   const { signIn, signInDemo } = useAuth();
   const [provider, setProvider] = useState(false);
   const [email, setEmail] = useState(created);
+  const [visible, setVisible] = useState(false);
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -101,7 +95,7 @@ function LoginForm({ created }: { created: string }) {
     <form noValidate className="login-card" onSubmit={handleSubmit}>
       <h2>Вход в систему</h2>
       {created ? <p role="status">Аккаунт создан. Не удалось войти автоматически. Введите пароль для входа.</p> :
-        <p className="card-hint">{USE_MOCK ? 'Демо-режим. Используйте только вымышленные данные.' : 'Введите почту и пароль от своей учётной записи.'}</p>}
+        <p className="card-hint">{USE_MOCK ? 'Демо-режим. Используйте только вымышленные данные.' : 'Используйте почту, указанную при регистрации.'}</p>}
 
       {USE_MOCK && <button className="save-draft-button" type="button" disabled={loading}
         onClick={toggleProvider} aria-expanded={provider}>Демо-вход · выбрать аккаунт</button>}
@@ -128,10 +122,11 @@ function LoginForm({ created }: { created: string }) {
 
       <div className="input-group">
         <label htmlFor="password">Пароль *</label>
+        <div className="start-password">
         <input
           id="password" name="password" {...secret.props}
           autoFocus={!!created}
-          type="password"
+          type={visible ? 'text' : 'password'}
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           autoComplete="current-password"
@@ -139,6 +134,14 @@ function LoginForm({ created }: { created: string }) {
           disabled={loading}
           placeholder="Введите пароль"
         />
+        <button type="button" disabled={loading} onClick={() => setVisible(!visible)}
+          aria-label={visible ? 'Скрыть пароль' : 'Показать пароль'}>
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+            <path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/>
+            {visible && <path d="M3 3l18 18"/>}
+          </svg>
+        </button>
+        </div>
         {secret.hint}
       </div>
 
