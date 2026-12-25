@@ -56,6 +56,7 @@ export async function testFiles() {
   const data = new Map(), files = new Map();
   let card, certificate, uploads = 0, patches = 0, scans = 0, downloads = 0;
   let failPatch = true, lostResponse = false, failRead = false, role = 'author';
+  let submissions = 0;
   const json = (v,status = 200) => Response.json(v, {status});
   let respond = async (path, init) => {
     if (path === '/login') return json({access_token:'fixture',refresh_token:'fixture-refresh',token_type:'bearer'});
@@ -116,6 +117,9 @@ export async function testFiles() {
     if (path === '/forms/8/submit') {
       check(certificate.scan_file_id && card.files.some(f=>f.type === 'material') &&
         JSON.parse(init.body).confirm_completeness, 'submission package');
+      submissions++;
+      await wait();
+      if (submissions === 1) return json({},503);
       card.status = 'submitted';
       return json(card);
     }
@@ -146,6 +150,13 @@ export async function testFiles() {
     await fill('input[type=email]','test@sirius.ru');
     await click('Далее');
     await expect('Комплект документов');
+    check(![...document.querySelectorAll('nav button')].some(b=>b.textContent.includes('Авторская справка')), 'no duplicate navigation');
+    await click('Далее');
+    await expect('Загрузите материал Word');
+    check(one('.review-confirm input').disabled && one('.wizard-footer .new-request-button').disabled &&
+      one('.request-review').textContent.includes('Загрузите скан') && !submissions, 'incomplete review blocked');
+    await click('Изменить документы');
+    await expect('Комплект документов');
     choose(new File(['invalid'],'bad.docx'));
     await expect('Проверьте содержимое файла Word');
     check(!uploads, 'invalid file rejected locally');
@@ -161,6 +172,10 @@ export async function testFiles() {
     await click('Закрыть просмотр');
     await click('Сформировать справку');
     await until(()=>one('.certificate-card input[type=checkbox]'),'signature');
+    const signature = one('.signature-check');
+    const sign = signature.nextElementSibling;
+    check(sign.disabled && sign.getBoundingClientRect().top > signature.getBoundingClientRect().bottom &&
+      sign.getBoundingClientRect().left === signature.getBoundingClientRect().left, 'signature action on separate line');
     one('.certificate-card input[type=checkbox]').click();
     await click('Зафиксировать подписание');
     await until(()=>one('.certificate-card input[type=file]:enabled'),'scan');
@@ -170,10 +185,26 @@ export async function testFiles() {
     await expect(pdf.name);
     check(scans === 1, 'scan read retry only');
     await click('Далее');
+    await expect('Проверка и отправка');
+    check(document.querySelectorAll('.wizard-step').length === 3 && one('.wizard-step:last-child[aria-current=step]') &&
+      one('.wizard-footer .new-request-button').disabled, 'final step requires confirmation');
+    one('.review-confirm input').click();
+    await click('Изменить документы');
+    await expect(pdf.name);
     await click('Далее');
-    one('.wizard-page input[type=checkbox]').click();
+    await until(()=>one('.review-confirm input:enabled'),'confirm');
+    check(!one('.review-confirm input').checked,'edit resets confirmation');
+    one('.review-confirm input').click();
+    await wait();
+    const submit = one('.wizard-footer .new-request-button');
+    submit.click();
+    submit.click();
+    await expect('Ошибка сервера');
+    check(submissions === 1 && one('.review-confirm input').checked &&
+      one('.request-review').textContent.includes(word.name) && card.status === 'draft','retry after failed submission');
     await click('Отправить заявку');
     await until(()=>card.status === 'submitted' && !one('.wizard-page'),'submitted');
+    check(submissions === 2,'single successful retry');
     await expect(word.name);
     check((await author.getForm(8)).files[0].name === word.name, 'reopen');
     role = 'IECC_secretary';

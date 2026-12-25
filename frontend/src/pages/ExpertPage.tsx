@@ -195,8 +195,7 @@ export function ExpertPage() {
   }
 
   return <>
-    <DashboardPage busy={busy} chair={selected?.isChair}
-      items={[{label: 'Мои назначения', active: true, action: () => load()}]} />
+    <DashboardPage chair={selected?.isChair} />
     <main className="requests-page secretary expert">
       <div className="requests-header">
         <h1>{selected ? 'Заявка №' + selected.form.id : 'Мои назначения'}</h1>

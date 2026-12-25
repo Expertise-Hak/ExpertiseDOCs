@@ -1,3 +1,4 @@
+import { UniversityLogo } from './UniversityLogo';
 import type { ReactNode } from 'react';
 import './start.css';
 
@@ -31,7 +32,7 @@ function goToSection(id: string) {
 export function Start({ children }: { children: ReactNode }) {
   return <main className="start">
     <header className="start-bar start-inner">
-      <img width="154" height="57" src="/sirius-university-logo.svg" alt="Научно-технологический университет «Сириус»" />
+      <UniversityLogo />
       <nav aria-label="Информация о подаче">
         <button type="button" onClick={() => goToSection('process')}>Как проходит экспертиза</button>
         <button type="button" onClick={() => goToSection('documents')}>Что подготовить</button>
