@@ -3,9 +3,9 @@ import re
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, HTTPException, Path, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Path, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 from pydantic import UUID4, BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import get_current_user
 from app.database import get_db
-from app.file_storage import FileStorage, get_file_storage, iter_body
+from app.file_storage import DOWNLOAD_URL_TTL_SECONDS, FileStorage, get_file_storage
 from app.tables import User
 from app.upload_limits import UploadLimitRoute, max_upload_size_mib, validate_file_size
 
@@ -31,6 +31,13 @@ class FileMetadata(BaseModel):
 
 class DeletedFile(BaseModel):
     id: UUID4 = Field(description="UUID файла, который больше недоступен по этому API.")
+
+
+class FileDownloadLink(BaseModel):
+    url: str = Field(
+        description=f"Подписанная ссылка Timeweb S3 со сроком действия {DOWNLOAD_URL_TTL_SECONDS // 60} минут.",
+        json_schema_extra={"format": "uri"},
+    )
 
 
 class ErrorResponse(BaseModel):
@@ -137,40 +144,14 @@ def upload_file(file: IncomingFile, storage: Storage, user: CurrentUser):
 
 @router.get(
     "/{file_id}",
-    summary="Скачать файл",
-    description="Возвращает содержимое файла с его MIME-типом и именем в Content-Disposition.",
-    response_class=StreamingResponse,
-    responses={
-        200: {
-            "description": "Двоичное содержимое файла. Фактический MIME-тип указан в Content-Type.",
-            "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
-            "headers": {
-                "Content-Disposition": {
-                    "description": "Имя файла в параметре filename*, закодированное в UTF-8.",
-                    "schema": {"type": "string"},
-                },
-                "Content-Length": {
-                    "description": "Размер файла в байтах.",
-                    "schema": {"type": "integer"},
-                },
-            },
-        },
-        **not_found,
-    },
+    summary="Получить ссылку на файл",
+    description="Возвращает временную ссылку на файл текущего пользователя в JSON.",
+    response_model=FileDownloadLink,
+    responses=not_found,
 )
-def download_file(file_id: FileId, storage: Storage, user: CurrentUser):
-    obj = storage.get(user.id, file_id)
-    filename = obj.get("Metadata", {}).get("filename", str(file_id))
-    return StreamingResponse(
-        iter_body(obj["Body"]),
-        headers={
-            "Content-Type": obj.get("ContentType") or "application/octet-stream",
-            "Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
-            "Content-Length": str(obj["ContentLength"]),
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
+def get_file_link(file_id: FileId, storage: Storage, user: CurrentUser, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return FileDownloadLink(url=storage.download_url(user.id, file_id))
 
 
 @router.put(
@@ -183,7 +164,7 @@ def download_file(file_id: FileId, storage: Storage, user: CurrentUser):
 def replace_file(file_id: FileId, file: IncomingFile, storage: Storage, db: Database, user: CurrentUser):
     metadata = file_metadata(file_id, file)
     lock_file(db, file_id)
-    storage.require_exists(user.id, file_id)
+    storage.head(user.id, file_id)
     save_file(storage, user.id, file, metadata)
     return metadata
 
