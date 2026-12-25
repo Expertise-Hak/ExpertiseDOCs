@@ -86,7 +86,7 @@ def test_file_lifecycle(api):
     query = parse_qs(link.query)
     assert query["X-Amz-Expires"] == ["900"]
     assert query["response-content-disposition"] == [
-        "attachment; filename*=UTF-8''%D0%BE%D1%82%D1%87%D1%91%D1%82.txt",
+        "inline; filename*=UTF-8''%D0%BE%D1%82%D1%87%D1%91%D1%82.txt",
     ]
 
     replacement = {"file": ("new.pdf", b"second", "application/pdf")}
@@ -103,7 +103,7 @@ def test_file_lifecycle(api):
     user.id = 1
     updated_link = urlsplit(client.get(url).json()["url"])
     assert parse_qs(updated_link.query)["response-content-disposition"] == [
-        "attachment; filename*=UTF-8''new.pdf",
+        "inline; filename*=UTF-8''new.pdf",
     ]
 
     assert client.delete(url).json() == {"id": file_id}

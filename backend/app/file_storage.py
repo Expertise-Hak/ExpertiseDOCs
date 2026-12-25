@@ -62,7 +62,7 @@ class FileStorage:
                 Params={
                     "Bucket": self.bucket,
                     "Key": object_key(owner_id, file_id),
-                    "ResponseContentDisposition": f"attachment; filename*=UTF-8''{filename}",
+                    "ResponseContentDisposition": f"inline; filename*=UTF-8''{filename}",
                 },
                 ExpiresIn=DOWNLOAD_URL_TTL_SECONDS,
             )
