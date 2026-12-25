@@ -35,6 +35,10 @@ test('registration, denied login, author login and persistent draft through Ngin
   const { id } = await draft.json();
   await page.setViewportSize({ width: 375, height: 812 });
   await page.reload();
+  await page.getByRole('button', { name: 'На доработку 0' }).click();
+  await expect(page.getByText('В этой категории пока нет заявок')).toBeVisible();
+  await page.getByRole('button', { name: 'Черновики 1' }).click();
+  await expect(page.getByRole('combobox', { name: 'Статус' })).toHaveValue('draft');
   await page.getByRole('searchbox', { name: 'Поиск по заявкам' }).fill(`№ ${id}`);
   await page.getByRole('button', { name: `Продолжить черновик №${id}` }).click();
   await expect(page.getByPlaceholder('Название материала')).toHaveValue(title);
