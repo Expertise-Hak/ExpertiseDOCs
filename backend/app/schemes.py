@@ -140,7 +140,16 @@ class ReturnRequest(BaseModel):
 
 
 class AssignExperts(BaseModel):
-    expert_ids: list[int] = Field(min_length=1)
+    expert_ids: list[int] = Field(min_length=1, strict=True)
+
+    @field_validator("expert_ids", mode="before")
+    @classmethod
+    def validate_experts(cls, ids):
+        if not isinstance(ids, list) or any(type(value) is not int or value <= 0 for value in ids):
+            raise ValueError("Укажите положительные идентификаторы экспертов")
+        if len(set(ids)) != len(ids):
+            raise ValueError("Эксперт указан несколько раз")
+        return ids
 
 
 class ReviewSave(BaseModel):

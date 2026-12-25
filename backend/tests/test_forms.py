@@ -7,7 +7,7 @@ import pytest
 from docx import Document
 from sqlalchemy import select, text
 
-from app.tables import Expert, Field, Form, FormStatus, ReviewOption
+from app.tables import Expert, Field, Form, FormEvent, FormStatus, ReviewOption
 
 
 def checked(response, status=200):
@@ -201,21 +201,39 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
     db.commit()
     accepted = checked(client.get(office_path, headers=office))
     assert accepted["route"] is None
+    assign = office_path + "/assign"
+    assert client.post(assign, json={"expert_ids": [expert.id]}, headers=office).status_code == 409
+    assert client.post(assign, json={"expert_ids": [expert.id, expert.id]}, headers=office).status_code == 422
+    assert client.post(assign, json={"expert_ids": [True]}, headers=office).status_code == 422
     assert disabled.id not in [f["id"] for f in accepted["active_fields"]]
     choice = dict(field_id=robot.id, event_id=accepted["event_id"])
     assert client.post(routing, json=choice, headers=author).status_code == 403
     assert client.post(routing, json={**choice, "field_id": disabled.id}, headers=office).status_code == 422
     routed = checked(client.post(routing, json=choice, headers=office))
     assert routed["route"] == "А" and routed["field_id"] == robot.id
+    mismatch = client.post(assign, json={"expert_ids": [expert.id]}, headers=office)
+    assert mismatch.status_code == 409 and "Специализация" in mismatch.text
     assert client.post(routing, json=choice, headers=office).status_code == 409
     choice = dict(field_id=field.id, event_id=routed["event_id"])
     assert checked(client.post(routing, json=choice, headers=office))["route"] == "Б"
     assert checked(client.get(office_path, headers=office))["field_id"] == field.id
     assert client.post(office_path + "/assign", json={"expert_ids": [0]}, headers=office).status_code == 422
-    assert checked(client.post(office_path + "/assign", json={"expert_ids": [expert.id]},
-                               headers=office))["assigned_expert_ids"] == [expert.id]
-    repeated = checked(client.post(office_path + "/assign", json={"expert_ids": [expert.id]}, headers=office))
-    assert repeated["assigned_expert_ids"] == [expert.id]
+    too_small = client.post(assign, json={"expert_ids": [expert.id]}, headers=office)
+    assert too_small.status_code == 409 and "минимум 3" in too_small.text
+    assert checked(client.get("/expert/assignments", headers=reviewer)) == []
+    members = [expert.id]
+    colleagues = []
+    for name in ("Второй эксперт", "Третий эксперт"):
+        uid, _, _, headers = account("expert", full_name=name)
+        member = Expert(user_id=uid, full_name=name, work_position="Эксперт",
+                        subdivision="Отдел", fields=[field.id])
+        db.add(member)
+        db.commit()
+        members.append(member.id)
+        colleagues.append(headers)
+    for _ in range(2):
+        assigned = checked(client.post(assign, json={"expert_ids": members}, headers=office))
+        assert assigned["assigned_expert_ids"] == members
     rows = checked(client.get("/expert/assignments", headers=reviewer))
     assert len(rows) == 1 and rows[0]["form_id"] == draft["id"]
     task = f"/expert/assignments/{rows[0]['assignment_id']}"
@@ -233,6 +251,12 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account):
                               headers=reviewer))["status"] == "submitted"
     assert client.put(task + "/review", json=opinion, headers=reviewer).status_code == 404
     assert client.get(file_url, params={"preview": True}, headers=reviewer).status_code == 403
+    for headers in colleagues:
+        assert checked(client.get(path, headers=author))["status"] == "under_review"
+        assignments = checked(client.get("/expert/assignments", headers=headers))
+        assert len(assignments) == 1
+        url = f"/expert/assignments/{assignments[0]['assignment_id']}/review"
+        assert checked(client.put(url, json=dict(opinion, submit=True), headers=headers))["status"] == "submitted"
     assert checked(client.get(path, headers=author))["status"] == "awaiting_approvement"
     for version in (1, 2):
         result = checked(client.post(office_path + "/conclusion", json={"content": "Черновик ЭЗ"}, headers=office))
@@ -264,8 +288,28 @@ def test_assignment_rejects_a_conflicted_committee_member(client, db, account):
     db.add_all([form, expert])
     db.commit()
 
+    expert.fields = [field.id]
+    db.add(FormEvent(form_id=form.id, action="route_b"))
+    db.commit()
     response = client.post(f"/secretary/forms/{form.id}/assign", headers=office, json={"expert_ids": [expert.id]})
-    assert response.status_code == 409
+    assert response.status_code == 409 and "редактора" in response.text
     db.refresh(form)
     assert form.status == FormStatus.ACCEPTED
     assert not form.assignments
+
+
+def test_commission_limits_are_independent_and_fail_closed(monkeypatch):
+    from app.main import commission_limits
+    from fastapi import HTTPException
+
+    monkeypatch.setenv("COMMISSION_A_MINIMUM", "5")
+    monkeypatch.setenv("COMMISSION_A_QUORUM", "4")
+    monkeypatch.setenv("COMMISSION_B_MINIMUM", "3")
+    monkeypatch.setenv("COMMISSION_B_QUORUM", "2")
+    assert commission_limits("А") == (5, 4)
+    assert commission_limits("Б") == (3, 2)
+    for invalid in ("0", "6", "invalid"):
+        monkeypatch.setenv("COMMISSION_A_QUORUM", invalid)
+        with pytest.raises(HTTPException) as error:
+            commission_limits("А")
+        assert error.value.status_code == 503
