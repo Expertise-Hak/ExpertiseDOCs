@@ -63,7 +63,7 @@ export function ChairAuthority() {
       <div hidden={section !== 'users'}><UserRoster /></div>
       <div hidden={section !== 'fields'}><AdminFields /></div>
       <div hidden={section !== 'chairs'}>
-      <section className="request-card">
+      <section className="workspace-section">
       <div className="workspace-section-heading"><h2>Доступные эксперты</h2>
         <button className="save-draft-button" disabled={busy} onClick={() => refresh()}>Обновить экспертов</button></div>
       <p className="hint-text">Право выдаёт администратор. Председателя конкретной комиссии выбирает секретарь.</p>

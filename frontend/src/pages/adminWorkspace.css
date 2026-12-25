@@ -1,4 +1,6 @@
 .account-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px; margin-top: 20px; }
+.user-roster, .workspace-section { min-width: 0; }
+.workspace-section { margin-top: 24px; }
 .account-card { min-width: 0; border: 1px solid var(--border); border-top: 3px solid var(--brand-cyan); padding: 20px; border-radius: 8px; background: var(--surface); overflow-wrap: anywhere; }
 .account-card h3 { color: var(--brand-navy); line-height: 1.5; }
 .account-card > .status-badge { margin-bottom: 12px; }

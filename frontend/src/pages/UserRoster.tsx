@@ -73,7 +73,7 @@ export function UserRoster() {
     `${a.full_name} ${a.email}`.toLowerCase().includes(search.trim().toLowerCase()));
   useEffect(() => { setPage(0); }, [search, role, status]);
   const offset = page * 15 < rows.length ? page * 15 : 0;
-  return <section className="request-card">
+  return <section className="user-roster">
     <div className="workspace-section-heading"><h2>Реестр пользователей</h2>
       <button className="save-draft-button" disabled={busy} onClick={load}>Обновить пользователей</button></div>
     <div className="requests-filters">
