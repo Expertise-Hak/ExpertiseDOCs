@@ -177,7 +177,11 @@ class ReviewSave(BaseModel):
     expected_updated_at: datetime | None = None
     option_ids: list[int] = Field(default_factory=list)
     reason: str | None = Field(default=None, max_length=4000)
-    submit: bool = False
+    decision: str = Field(default="", max_length=1)
+    missing: str = Field(default="", max_length=4000)
+    wording: dict[str, str] = Field(default_factory=dict)
+    confirmed: StrictBool = False
+    submit: StrictBool = False
 
 
 class ConclusionCreate(BaseModel):
@@ -245,6 +249,8 @@ class FieldOption(BaseModel):
 
 
 class SecretaryCard(FormResponse):
+    opinions: list[dict] = Field(default_factory=list)
+    conclusion_drafts: list[dict] = Field(default_factory=list)
     selection: dict | None = None
     route: str | None
     event_id: int | None

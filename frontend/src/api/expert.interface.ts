@@ -34,6 +34,8 @@ export interface Attachment {
 }
 
 export interface ServerDraft {
+  decision?: string;
+  missing?: string;
   option_ids: number[];
   reason: string | null;
   updated_at: string;

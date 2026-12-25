@@ -38,7 +38,9 @@ from app.certificate_service import (
     build_certificate_pdf,
 )
 
-app = FastAPI(title="Auth Service", description="REST API сервис авторизации с JWT (Access/Refresh)", version="1.0.0")
+from app.opinions import lifespan, confirmation_error
+
+app = FastAPI(lifespan=lifespan, title="Auth Service", description="REST API сервис авторизации с JWT (Access/Refresh)", version="1.0.0")
 @app.exception_handler(RequestValidationError)
 async def validation_error(request: Request, exc: RequestValidationError):
     if request.url.path not in {"/register", "/login", "/refresh"}:
@@ -1220,7 +1222,15 @@ def secretary_form_detail(form_id: int, db: Session = Depends(get_db), user: Use
         AuthorCertificate.form_id == form.id, CertificateAudit.event == "intake"
     ).order_by(CertificateAudit.id).all()
     fields = db.query(Field).filter_by(is_active=True).order_by(Field.name).all() if form.status == FormStatus.ACCEPTED else []
+    opinions = db.execute(text("""
+        SELECT version, recorded_at, opinion FROM opinion_records
+        WHERE form_id = :fid AND confirmed ORDER BY recorded_at, assignment_id
+    """), {"fid": form.id}).mappings()
+    drafts = db.query(FinalConclusion).filter_by(form_id=form.id, status=ConclusionStatus.DRAFT.value
+        ).order_by(FinalConclusion.version.desc()).all()
     return dict(serialize_form(db, form, author_details=True), version=len(submissions),
+                opinions=[dict(row) for row in opinions],
+                conclusion_drafts=[dict(version=d.version, content=d.content) for d in drafts],
                 selection=commission_selection(db, form),
                 route=confirmed_route(db, form), event_id=latest_event_id(db, form.id),
                 active_fields=[dict(id=f.id, name=f.name, code=f.code) for f in fields],
@@ -1442,7 +1452,12 @@ def expert_assignment_detail(assignment_id: int, db: Session = Depends(get_db), 
     review = assignment.review
     draft = None
     if review and review.status == ReviewStatus.DRAFT:
-        draft = dict(option_ids=sorted(item.option_id for item in review.options),
+        previous = db.execute(text("""
+            SELECT opinion FROM opinion_records WHERE assignment_id=:aid AND actor_id=:uid AND NOT confirmed
+            ORDER BY version DESC LIMIT 1
+        """), {"aid": assignment.id, "uid": user.id}).scalar() or {}
+        draft = dict(decision=previous.get("decision", ""), missing=previous.get("missing", ""),
+                     option_ids=sorted(item.option_id for item in review.options),
                      reason=review.reason, updated_at=review.updated_at)
     return {"assignment_id": assignment.id, "form": serialize_form(db, form), "review_draft": draft}
 
@@ -1468,16 +1483,29 @@ def save_review(assignment_id: int, data: ReviewSave, db: Session = Depends(get_
     if review.status == ReviewStatus.SUBMITTED:
         raise HTTPException(409, "Заключение уже отправлено")
     option_ids = list(dict.fromkeys(data.option_ids))
-    options = (db.query(ReviewOption).filter(ReviewOption.id.in_(option_ids), ReviewOption.is_active.is_(True)).all() if option_ids else [])
+    options = (db.query(ReviewOption).filter(ReviewOption.id.in_(option_ids), ReviewOption.is_active.is_(True)).order_by(ReviewOption.id).with_for_update(read=True).all() if option_ids else [])
     if len(options) != len(option_ids):
         raise HTTPException(422, "Некорректные пункты чек-листа")
+    wording = {item.code: item.label + (" — " + item.description if item.description else "") for item in options}
+    if data.submit:
+        error = confirmation_error(set(wording), data)
+        if error:
+            raise HTTPException(422, error)
+        if "expected_updated_at" not in data.model_fields_set or data.wording != wording:
+            raise HTTPException(409, "Формулировки изменились. Обновите назначение и проверьте мнение")
     review.options.clear()
     review.options.extend(ExpertReviewOption(option_id=item.id) for item in options)
     review.reason = data.reason
     review.updated_at = datetime.now(timezone.utc)
+    record = dict(author=user.full_name, wording=wording, decision=data.decision,
+                  reason=(data.reason or "").strip(), missing=data.missing.strip() if "Ж" in wording else "")
+    version = db.execute(text("""
+        INSERT INTO opinion_records(assignment_id, form_id, actor_id, version, recorded_at, confirmed, opinion)
+        SELECT :aid, :fid, :uid, coalesce(max(version), 0)+1, :at, :confirmed, CAST(:body AS jsonb)
+        FROM opinion_records WHERE assignment_id=:aid RETURNING version
+    """), dict(aid=assignment.id, fid=form.id, uid=user.id, at=review.updated_at,
+               confirmed=data.submit, body=json.dumps(record))).scalar_one()
     if data.submit:
-        if not options:
-            raise HTTPException(422, "Выберите хотя бы один пункт чек-листа")
         review.status = ReviewStatus.SUBMITTED
         review.submitted_at = datetime.now(timezone.utc)
         assignment.status = AssignmentStatus.COMPLETED
@@ -1490,7 +1518,7 @@ def save_review(assignment_id: int, data: ReviewSave, db: Session = Depends(get_
                               FormStatus.UNDER_REVIEW, FormStatus.AWAITING_APPROVEMENT)
     updated_at = review.updated_at
     db.commit()
-    return {"updated_at": updated_at, "id": review.id, "assignment_id": assignment.id, "option_ids": option_ids, "reason": review.reason, "status": review.status.value}
+    return {"version": version, "updated_at": updated_at, "id": review.id, "assignment_id": assignment.id, "option_ids": option_ids, "reason": review.reason, "status": review.status.value}
 
 @app.get('/expert/review-options', tags=['Expert'], summary='Доступные пункты экспертного чек-листа')
 def review_options(db: Session = Depends(get_db), user: User = Depends(require_role('expert'))):

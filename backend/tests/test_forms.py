@@ -106,8 +106,8 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
     expert_user, _, _, reviewer = account("expert", full_name="Тестовый эксперт")
     _, _, _, unassigned = account("expert")
     field = Field(code="test-field", name="Тестовое направление")
-    option = ReviewOption(code="test-clear", label="Тестовое мнение")
-    db.add_all([field, option])
+    option = db.query(ReviewOption).filter_by(code="А").one()
+    db.add(field)
     db.flush()
     expert = Expert(user_id=expert_user, full_name="Тестовый эксперт", work_position="Эксперт",
                     subdivision="Отдел", fields=[field.id])
@@ -305,17 +305,25 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
     assert preview.headers["content-disposition"].startswith("inline;")
     assert preview.headers["cache-control"] == "no-store"
     assert client.put(task + "/review", json={"option_ids": [0], "submit": True}, headers=reviewer).status_code == 422
-    opinion = dict(option_ids=[option.id], reason="Проверено")
+    catalog = checked(client.get("/expert/review-options", headers=reviewer))
+    assert set("АБВГДЕЖ") <= {item["code"] for item in catalog}
+    opinion = dict(option_ids=[option.id], decision="А", reason="Проверено", wording={"А": option.label})
     assert checked(client.get(task, headers=reviewer))["review_draft"] is None
     opinion["expected_updated_at"] = None
     saved = checked(client.put(task + "/review", json=opinion, headers=reviewer))
     assert saved["status"] == "draft"
     assert client.put(task + "/review", json=opinion, headers=reviewer).status_code == 409
     draft_opinion = checked(client.get(task, headers=reviewer))["review_draft"]
-    assert draft_opinion == dict(option_ids=[option.id], reason="Проверено", updated_at=saved["updated_at"])
+    assert draft_opinion == dict(decision="А", missing="", option_ids=[option.id], reason="Проверено", updated_at=saved["updated_at"])
     assert client.get(task, headers=unassigned).status_code == 404
     assert client.get(task, headers=office).status_code == 403
     opinion["expected_updated_at"] = draft_opinion["updated_at"]
+    assert checked(client.get(office_path, headers=office))["opinions"] == []
+    assert client.put(task + "/review", json=dict(opinion, submit=True), headers=reviewer).status_code == 422
+    opinion["confirmed"] = True
+    for changes, status in [({"reason": " "}, 422), ({"wording": {"А": "устарело"}}, 409),
+                            ({"decision": "В"}, 422)]:
+        assert client.put(task + "/review", json=dict(opinion, submit=True, **changes), headers=reviewer).status_code == status
     assert checked(client.put(task + "/review", json=dict(opinion, submit=True),
                               headers=reviewer))["status"] == "submitted"
     assert client.put(task + "/review", json=opinion, headers=reviewer).status_code == 404
@@ -327,9 +335,15 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
         url = f"/expert/assignments/{assignments[0]['assignment_id']}/review"
         assert checked(client.put(url, json=dict(opinion, expected_updated_at=None, submit=True), headers=headers))["status"] == "submitted"
     assert checked(client.get(path, headers=author))["status"] == "awaiting_approvement"
+    opinions = checked(client.get(office_path, headers=office))["opinions"]
+    assert len(opinions) == 3 and opinions[0]["version"] == 2
+    assert opinions[0]["opinion"]["wording"] == {"А": option.label}
+    assert "opinions" not in checked(client.get(path, headers=author))
+    assert not db.scalar(text("SELECT has_table_privilege(current_user, 'opinion_records', 'UPDATE,DELETE')"))
     for version in (1, 2):
         result = checked(client.post(office_path + "/conclusion", json={"content": "Черновик ЭЗ"}, headers=office))
         assert result["version"] == version and result["status"] == "draft"
+    assert [d["version"] for d in checked(client.get(office_path, headers=office))["conclusion_drafts"]] == [2, 1]
 
 
 def test_coauthors_remain_scoped_to_the_current_form(client, account):

@@ -16,12 +16,13 @@ export function reviewOptions(signal: AbortSignal) {
   return apiRequest<ReviewOption[]>('/expert/review-options', { signal });
 }
 
-export async function saveReview(id: number, option_ids: number[], reason: string, submit: boolean, expected_updated_at: string | null) {
+export async function saveReview(id: number, option_ids: number[], reason: string, submit: boolean, expected_updated_at: string | null,
+  details: { decision: string; missing: string; wording: Record<string, string> }) {
   if (submit && !option_ids.length) throw Error('Выберите хотя бы один пункт');
   if (Array.from(reason).length > 4000) throw Error('Обоснование не должно превышать 4000 символов');
   const result = await apiRequest<{ id: number; assignment_id: number; status: string; updated_at: string }>(
     `/expert/assignments/${id}/review`, {
-      method: 'PUT', body: JSON.stringify({ expected_updated_at, option_ids, reason: reason.trim() || null, submit }),
+      method: 'PUT', body: JSON.stringify({ ...details, confirmed: submit, expected_updated_at, option_ids, reason: reason.trim() || null, submit }),
     });
   if (!result.updated_at || result.assignment_id !== id || !Number.isInteger(result.id) || result.status !== (submit ? 'submitted' : 'draft'))
     throw Error('Сервер не подтвердил операцию. Обновите список назначений.');

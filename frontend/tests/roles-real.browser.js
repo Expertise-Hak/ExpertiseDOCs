@@ -72,7 +72,7 @@ export async function testRolesReal() {
       if (path.endsWith('/review-options')) return Response.json([{id:88,code:'А',label:'Серверный критерий'}]);
       if (path.endsWith('/review') && JSON.parse(init.body).option_ids[0] === 88) {
         const body = JSON.parse(init.body);
-        if (body.reason !== 'Сохранённый текст' ||
+        if (body.reason !== 'Сохранённый текст' || body.confirmed !== body.submit || body.wording.А !== 'Серверный критерий' || (body.submit && body.decision !== 'А') ||
           body.expected_updated_at !== (writes ? '2026-01-01T10:00:00Z' : null)) throw Error('draft revision');
         writes++;
         submitted = JSON.parse(init.body).submit;
@@ -128,6 +128,11 @@ export async function testRolesReal() {
     await until(()=>one('.request-row'),'assignment list');
     one('.request-row').click();
     await until(()=>one('.sec-check input')?.checked && one('textarea')?.value === 'Сохранённый текст','restored opinion');
+    if (!button('Отправить мнение').disabled) throw Error('missing decision');
+    const decision = one('.request-card select');
+    decision.value = 'А';
+    decision.dispatchEvent(new Event('change', {bubbles:true}));
+    await until(()=>!button('Отправить мнение').disabled && contains('Решение — Возможна открытая публикация'),'preview');
     button('Отправить мнение').click();
     await until(()=>contains('Мнение отправлено') && contains('Нет действующих назначений'),'completed');
     if (writes !== 2) throw Error('duplicate writes');
