@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { currentCertificate } from '../api/authorRules';
 import { USE_MOCK } from '../api/client';
-import { downloadBlob } from '../api/download';
+import { downloadBlob, fileLabels } from '../api/download';
+import { DocumentActions } from './DocumentPreview';
+import type { Attachment } from '../api/expert.interface';
 import { secretaryApi } from '../api/secretary';
 import type { Command } from '../api/secretary.interface';
 import { checks, disputed, expertName, last, registered } from '../api/secretaryRules';
@@ -11,9 +13,9 @@ import { Status, Deadline, RecordInfo } from './RequestInfo';
 import { MemoPanel } from './MemoPanel';
 import { Assignment, ConclusionDraft, ExternalReview, Inspection, Issue, Review } from './SecretaryActions';
 
-function FileList({ f, download }: { f: Form; download: (id: number, name: string) => void }) {
+function FileList({ f }: { f: Form }) {
   const cert = currentCertificate(f);
-  const files = f.files.map(x => ({ id: x.id, name: x.name, label: x.type === 'abstract' ? 'Реферат' : 'Материал' }));
+  const files: Attachment[] = f.files.map(x => ({ ...x, label: fileLabels[x.type] || 'Документ' }));
   if (cert) {
     files.push({ id: cert.pdf, name: 'certificate-v' + cert.version + '.pdf', label: 'Справка' },
       { id: cert.docx, name: 'certificate-v' + cert.version + '.docx', label: 'Справка' });
@@ -39,9 +41,7 @@ function FileList({ f, download }: { f: Form; download: (id: number, name: strin
     <h2>Документы</h2>
     {!files.length && <p>Вложения отсутствуют. Для начальных примеров без файлов приём заблокирован.</p>}
     {cert && <p>Справка v{cert.version} · {cert.signed_at ? 'Подписание отмечено: ' + cert.signed_by + ' ' + new Date(cert.signed_at).toLocaleString('ru') : 'Нет подписи'}</p>}
-    {!!files.length && <div className="document-list">{files.map(file => <button className="back-button" key={file.id} onClick={() => download(file.id, file.name)}>
-      {file.label} · скачать {file.name}
-    </button>)}</div>}
+    {files.map(file => <DocumentActions key={file.id} id={f.id} doc={file} load={secretaryApi.download} />)}
   </section>;
 }
 
@@ -140,9 +140,6 @@ export function SecretaryPage() {
       } else updated(result);
     });
   }
-  function download(id: number, name: string) {
-    if (selected) perform(async () => downloadBlob(await secretaryApi.download(selected.id, id), name));
-  }
   return <>
     <DashboardPage busy={busy} items={(USE_MOCK ? [false,true] : [false]).map(value => ({
       label: value ? 'Реестр ЭЗ и архив' : 'Заявки', active: registry === value,
@@ -190,7 +187,7 @@ export function SecretaryPage() {
           <div className="sec-tabs"><Status f={selected} /><small>{selected.field_name}</small></div>
           {selected.status === 'rejected' && <p className="sec-notice">Ожидается доработка автора. Показана последняя поданная версия.</p>}
           <RecordInfo f={selected} />
-          <FileList f={selected} download={download} />
+          <FileList key={selected.id} f={selected} />
           {!USE_MOCK && ['submitted','values_check'].includes(selected.status) &&
             <p className="hint-text">Проверка и приём недоступны. Сервер не передаёт секретарю данные подписанной справки и полного чек-листа.</p>}
           {!USE_MOCK && selected.status === 'accepted' && <p className="hint-text">Назначение комиссии недоступно. Сервер пока не предоставляет список доступных экспертов и полномочия председателя.</p>}

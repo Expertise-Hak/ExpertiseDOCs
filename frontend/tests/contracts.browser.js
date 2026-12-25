@@ -57,22 +57,27 @@ export async function testContracts() {
     };
     await author.createForm(draftOf(form));
     const file = new File(['%PDF-test'], 'test.pdf');
+    let approved = false;
+    const stored = type => ({id:9, type, name:file.name, size:file.size, checksum:'fixture'});
     handle = (url, init) => {
       if (url === '/forms/8/certificate') return response([]);
-      if (url === '/forms/8' && !init.method) return response({...form, files:[{id:7,type:'material'}]});
+      if (url === '/forms/8' && !init.method) return response(approved ?
+        {...form, status:'approved', available_actions:['upload_theses']} : {...form, files:[{id:7,type:'material'}]});
       if (url.startsWith('/files?')) {
         check(init.body instanceof FormData && !init.headers.has('Content-Type') && init.body.has('file'), 'multipart');
-        return response({id:9},201);
+        check(url === '/files?type=' + (approved ? 'theses' : 'abstract'), 'document type');
+        return response(stored(approved ? 'theses' : 'abstract'),201);
       }
       if (init.method === 'PATCH') {
         check(JSON.stringify(JSON.parse(init.body).file_ids) === (mutations++ ? '[]' : '[7,9]'), 'preserve other files');
-        return response(form);
+        return response({...form, files:mutations === 1 ? [{id:7,type:'material'},stored('abstract')] : []});
       }
       check(url === '/forms/8/files/9' && init.method === 'POST', 'approved theses');
-      return response({...form,status:'approved'});
+      return response({...form,status:'approved',files:[stored('theses')]});
     };
     await author.uploadFile(8,file,'abstract');
     await detachFile(8,7);
+    approved = true;
     await attachTheses(8,file);
     handle = () => response({...form,status:'submitted'});
     check((await author.submitForm(8,undefined,true)).type === 'thesis','submission type');

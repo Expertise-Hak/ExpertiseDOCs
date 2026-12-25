@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { approved, draftOf, editable, typeLabel, workingDays } from '../api/authorRules';
 import { MemoPanel } from './MemoPanel';
 import { listMyForms, getForm, getAuthorCard, withdrawForm, createForm, downloadFile } from '../api/forms';
-import { downloadBlob } from '../api/download';
+import { downloadBlob, fileLabels } from '../api/download';
+import { DocumentActions } from './DocumentPreview';
+import { FileUpload } from './FileUpload';
 import { USE_MOCK } from '../api/client';
 import { attachTheses } from '../api/forms.real';
 import type { Form, FormStatus } from '../types';
@@ -187,16 +189,15 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
                 {selected.is_critical && 'Критический срок • '}до раскрытия осталось рабочих дней: {workingDays(deadline)}</p>}
             </div>
           </div>
-          {selected.files.map(file => <button key={file.id} disabled={pending} className="back-button"
-            onClick={() => saveFile(selected.id, file.id, file.name)}>Скачать {file.name}</button>)}
+          {selected.files.map(file => <DocumentActions key={file.id} id={selected.id}
+            doc={{ ...file, label: fileLabels[file.type] || 'Документ' }} load={downloadFile} />)}
           {selected.certificates?.map(c => <details key={c.version}>
             <summary>Справка v{c.version} · {c.valid ? 'актуальная' : 'предыдущая'}</summary>
             {c.signed_at && <p>{c.signed_by} · {new Date(c.signed_at).toLocaleString('ru')}</p>}
             {([['pdf', c.pdf], ['docx', c.docx]] as const).map(([ext, fileId]) =>
               <button key={ext} className="back-button" disabled={pending}
                 onClick={() => saveFile(selected.id, fileId, 'certificate-v' + c.version + '.' + ext)}>{ext.toUpperCase()}</button>)}
-            {c.scan && <button className="back-button" disabled={pending}
-              onClick={() => saveFile(selected.id, c.scan!.id, c.scan!.name)}>Скан • {c.scan.name}</button>}
+            {c.scan && <DocumentActions id={selected.id} doc={{ ...c.scan, label: 'Скан справки' }} load={downloadFile} />}
           </details>)}
         </div>
 
@@ -217,18 +218,8 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
 
         {selected.status === 'external' && selected.memo && <MemoPanel key={selected.id} form={selected} onChange={setSelected} />}
         {!USE_MOCK && selected.status === 'approved' && selected.available_actions?.includes('upload_theses') &&
-          <label className="form-row">Приложить тезисы после согласования (DOC, DOCX или PDF)
-            <input type="file" accept=".doc,.docx,.pdf" disabled={pending} onChange={async event => {
-              const file = event.target.files?.[0];
-              event.target.value = '';
-              if (!file || pending) return;
-              setPending(true);
-              setError(null);
-              try { setSelected(await attachTheses(selected.id, file)); }
-              catch (e) { setError(e instanceof Error ? e.message : 'Не удалось приложить тезисы'); }
-              finally { setPending(false); }
-            }} />
-          </label>}
+          <FileUpload label="Приложить тезисы после согласования (DOC, DOCX или PDF)" accept=".doc,.docx,.pdf"
+            busy={pending} setBusy={setPending} upload={file => attachTheses(selected.id, file)} onChange={setSelected} />}
         {!USE_MOCK && afterAcceptance && !canDownloadConclusion && <p className="hint-text">Сервер пока не предоставляет итоговое заключение.</p>}
         {USE_MOCK && afterAcceptance && !canDownloadConclusion && (
           <p className="hint-text">

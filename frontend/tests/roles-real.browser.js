@@ -21,13 +21,36 @@ export async function testRolesReal() {
     el.dispatchEvent(new Event('input',{bubbles:true}));
   }
   let role, submitted = false, returned = false, writes = 0, denied = 0;
-  const form = { id: 8, type: 'theses', status: 'submitted', title: 'Пробный материал', coauthors: [], files: [],
+  const png = await new Promise(resolve => document.createElement('canvas').toBlob(resolve, 'image/png'));
+  const documentName = 'Приложение с кириллицей.png';
+  const attachment = {id:24, name:documentName, size:png.size, type:'research', checksum:'fixture'};
+  const form = { id: 8, type: 'theses', status: 'submitted', title: 'Пробный материал', coauthors: [], files: [attachment],
     language: 'ru', print_sheets: '2', author_name: 'Тестовый Автор', field_name: 'Физика' };
   window.confirm = () => true;
+  const saved = [];
+  function interceptDownload(e) {
+    if (e.target instanceof HTMLAnchorElement && e.target.download) {
+      e.preventDefault();
+      saved.push(e.target.download);
+    }
+  }
+  document.addEventListener('click', interceptDownload);
+  async function checkDocument() {
+    const prior = saved.length;
+    await until(()=>contains(documentName),'document name');
+    const open = role === 'expert' ? [...document.querySelectorAll('button')].find(b=>b.textContent.includes(documentName))
+      : button('Просмотреть');
+    open.click();
+    await until(()=>one('img.expert-scan')?.naturalWidth > 0,'image preview');
+    button('Скачать').click();
+    await until(()=>saved.length === prior+1 && saved[prior] === documentName,'download');
+    button('Закрыть просмотр').click();
+  }
   window.fetch = async (path, init) => {
     if (path === '/login') return Response.json({access_token:'access-'+role,refresh_token:'fixture',token_type:'bearer'});
     if (init.headers.get('Authorization') !== 'Bearer access-'+role) throw Error('Unexpected authorization');
     if (path === '/me') return Response.json({id:1,full_name:'Тест',email:'qa@example.org',role});
+    if (path === '/files/24' && ['IECC_secretary','expert'].includes(role)) return new Response(png);
     if (role === 'IECC_secretary') {
       if (path === '/secretary/forms') return Response.json([form, {...form,id:9,status:'awaiting_approvement'}]);
       if (path.endsWith('/returns')) return Response.json([]);
@@ -68,6 +91,7 @@ export async function testRolesReal() {
     await until(()=>one('.request-row'),'search');
     one('.request-row').click();
     await until(()=>one('textarea'),'return');
+    await checkDocument();
     if (button('Принять заявку')) throw Error('acceptance without inspection');
     fill('textarea','Исправьте материал');
     await until(()=>!button('Вернуть на доработку').disabled,'reason');
@@ -86,6 +110,7 @@ export async function testRolesReal() {
     await until(()=>one('.request-row'),'assignment');
     one('.request-row').click();
     await until(()=>contains('Серверный критерий'),'options');
+    await checkDocument();
     if (!button('Отправить мнение').disabled || one('#chair-title')) throw Error('unexpected expert action');
     one('.sec-check input').click();
     await until(()=>!button('Сохранить черновик').disabled,'draft enabled');
@@ -100,6 +125,10 @@ export async function testRolesReal() {
     if (one('table') || denied) throw Error('Unexpected fallback or endpoint');
     one('.logout-button').click();
     await until(()=>one('.login-card'),'logout');
-    return 'Secretary return and draft, expert save and submit, admin limitation';
-  } finally { window.fetch = original; window.confirm = ask; }
+    return 'Secretary and expert preview/download, return and draft, expert save and submit, admin limitation';
+  } finally {
+    document.removeEventListener('click', interceptDownload);
+    window.fetch = original;
+    window.confirm = ask;
+  }
 }
