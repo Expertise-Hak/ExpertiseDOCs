@@ -27,11 +27,11 @@ from app.tables import (
     FormEvent, AuthorCertificate, CertificateAudit, AuthSession)
 from app.schemes import (
     UserRegister, TokenResponse, RefreshRequest, UserOut,
-    RoleUpdate, FieldCreate, UserLogin, UserStatusUpdate, FormDraftCreate,
+    RoleUpdate, FieldCreate, FieldUpdate, FieldExpertUpdate, UserLogin, UserStatusUpdate, FormDraftCreate,
     FormDraftUpdate, FormWithdrawal, FormSubmit, FormResponse, FormFileOut,
     ReturnRequest, AssignExperts, CoauthorOut, ReviewSave, ConclusionCreate,
     AuthorCertificateCreate, AuthorCertificateResponse, CertificateSignRequest,
-    CertificateCheckRequest, IntakeCheck, SecretaryCard, RouteSelection, ChairChange)
+    CertificateCheckRequest, IntakeCheck, SecretaryCard, RouteSelection, ChairChange, StartReview)
 from app.auth import (
     hash_password, verify_password, start_session, session_tokens, read_session_token,
     get_current_user, require_role, security)
@@ -246,6 +246,41 @@ def admin_fields(db: Session = Depends(get_db), admin: User = Depends(require_ro
             for f in db.query(Field).order_by(Field.name, Field.id).all()]
 
 
+@app.get('/admin/fields/{field_id}/experts', tags=['Admin'])
+def field_experts(field_id: int, db: Session = Depends(get_db),
+                  admin: User = Depends(require_role('admin'))):
+    if not db.get(Field, field_id):
+        raise HTTPException(404, "Направление не найдено")
+    return db.execute(text("""
+        SELECT e.id, u.full_name AS name, e.subdivision, :fid = ANY(e.fields) AS enabled,
+               e.status = 'available' AS available,
+               COALESCE((SELECT enabled FROM chair_authority_events WHERE user_id = u.id
+                         ORDER BY id DESC LIMIT 1), false) AS chair
+        FROM experts e JOIN users u ON e.user_id = u.id JOIN roles r ON r.id = u.role_id
+        WHERE r.code = 'expert' AND u.status = 'active'
+        ORDER BY u.full_name, e.id
+    """), {"fid": field_id}).mappings().all()
+
+
+@app.put('/admin/fields/{field_id}/experts/{expert_id}', tags=['Admin'])
+def set_field_expert(field_id: int, expert_id: int, data: FieldExpertUpdate,
+                     db: Session = Depends(get_db), admin: User = Depends(require_role('admin'))):
+    field = db.query(Field).filter_by(id=field_id, is_active=True).with_for_update(read=True).first()
+    if not field:
+        raise HTTPException(409, "Выберите действующее направление")
+    expert = db.query(Expert).filter_by(id=expert_id).with_for_update().first()
+    if not expert or not db.query(User).join(User.role).filter(
+        User.id == expert.user_id, User.status == UserStatus.ACTIVE, Role.code == "expert"
+    ).with_for_update(read=True, of=User).first():
+        raise HTTPException(409, "Профиль эксперта недоступен")
+    if data.enabled and field_id not in expert.fields:
+        expert.fields = [*expert.fields, field_id]
+    elif not data.enabled:
+        expert.fields = [item for item in expert.fields if item != field_id]
+    db.commit()
+    return dict(id=expert_id, enabled=data.enabled)
+
+
 @app.post('/admin/fields', tags=['Admin'], status_code=201)
 def create_field(data: FieldCreate, db: Session = Depends(get_db),
                  admin: User = Depends(require_role('admin'))):
@@ -254,6 +289,18 @@ def create_field(data: FieldCreate, db: Session = Depends(get_db),
         raise HTTPException(409, 'Направление с таким названием уже существует')
     field = Field(name=data.name, code='custom-' + uuid.uuid4().hex, is_active=True)
     db.add(field)
+    db.commit()
+    db.refresh(field)
+    return dict(id=field.id, name=field.name, is_active=field.is_active)
+
+
+@app.patch('/admin/fields/{field_id}', tags=['Admin'])
+def update_field(field_id: int, data: FieldUpdate, db: Session = Depends(get_db),
+                 admin: User = Depends(require_role('admin'))):
+    field = db.query(Field).filter_by(id=field_id).with_for_update().first()
+    if field is None:
+        raise HTTPException(404, 'Направление не найдено')
+    field.is_active = data.is_active
     db.commit()
     db.refresh(field)
     return dict(id=field.id, name=field.name, is_active=field.is_active)
@@ -1383,12 +1430,17 @@ def secretary_form_detail(form_id: int, db: Session = Depends(get_db), user: Use
     """), {"fid": form.id}).mappings()
     drafts = db.query(FinalConclusion).filter_by(form_id=form.id, status=ConclusionStatus.DRAFT.value
         ).order_by(FinalConclusion.version.desc()).all()
+    route = confirmed_route(db, form)
+    selection = commission_selection(db, form)
+    confirmed = selection and form.status == FormStatus.ACCEPTED and route == selection["route"]
     return dict(serialize_form(db, form, author_details=True), version=len(submissions),
                 edition=conclusions.current_edition(db, form.id),
                 opinions=[dict(row) for row in opinions],
                 conclusion_drafts=[dict(version=d.version, content=d.content) for d in drafts],
-                selection=commission_selection(db, form),
-                route=confirmed_route(db, form), event_id=latest_event_id(db, form.id),
+                selection=selection if confirmed else None,
+                group_preview=None if confirmed else selection,
+                assigned_group=assigned_group(db, form.id),
+                route=route, event_id=latest_event_id(db, form.id),
                 active_fields=[dict(id=f.id, name=f.name, code=f.code) for f in fields],
                 submission_id=submissions[-1].id if submissions else None,
                 certificate=serialize_certificate(db, cert) if cert else None,
@@ -1400,6 +1452,12 @@ def inspect_submission(db: Session, form_id: int, data: IntakeCheck | None, user
     form = db.query(Form).filter(Form.id == form_id).with_for_update(of=Form).first()
     if form is None:
         raise HTTPException(404, "Заявка не найдена")
+    apply_inspection(db, form, data, user, accept)
+    db.commit()
+    return secretary_form_detail(form_id, db, user)
+
+
+def apply_inspection(db: Session, form: Form, data: IntakeCheck | None, user: User, accept: bool):
     if form.status not in (FormStatus.SUBMITTED, FormStatus.VALUES_CHECK):
         raise HTTPException(409, "Заявка уже не на проверке")
     submissions, cert = intake_context(db, form)
@@ -1431,8 +1489,6 @@ def inspect_submission(db: Session, form_id: int, data: IntakeCheck | None, user
         form.status = FormStatus.ACCEPTED
     form.updated_at = datetime.now(timezone.utc)
     record_form_event(db, form, user.id, "accepted" if accept else "certificate_checked", old, form.status)
-    db.commit()
-    return secretary_form_detail(form_id, db, user)
 
 
 @app.post('/secretary/forms/{form_id}/inspection', response_model=SecretaryCard, tags=['Secretary'])
@@ -1506,12 +1562,27 @@ def conflicted(item: Expert, author_id: int, names: set[str]):
     )
 
 
+def assigned_group(db: Session, form_id: int):
+    rows = db.execute(text("""
+        SELECT e.id, u.full_name AS name, e.user_id = a.user_id AS chair,
+               m.status = 'completed' AS completed
+        FROM form_commissions c
+        JOIN chair_authority_events a ON a.id = c.chair_authority_id
+        JOIN form_assignments m ON m.form_id = c.form_id
+        JOIN experts e ON e.id = m.expert_id
+        JOIN users u ON u.id = e.user_id
+        WHERE c.form_id = :fid AND m.status IN ('active', 'completed')
+          AND c.submission_version = coalesce((SELECT max(version) FROM form_submissions WHERE form_id=:fid), 0)
+        ORDER BY chair DESC, u.full_name, e.id
+    """), {"fid": form_id}).mappings()
+    return [dict(row) for row in rows]
+
+
 def commission_selection(db: Session, form: Form):
-    if form.status != FormStatus.ACCEPTED or not form.field or not form.field.is_active:
+    if (form.status not in (FormStatus.SUBMITTED, FormStatus.VALUES_CHECK, FormStatus.ACCEPTED)
+            or not form.field or not form.field.is_active):
         return None
-    route = confirmed_route(db, form)
-    if route != ROUTE_EVENTS[route_event(form.field)]:
-        return None
+    route = ROUTE_EVENTS[route_event(form.field)]
     minimum, quorum = commission_limits(route)
     excluded = conflict_names(db, form)
     chairs = set(db.execute(text("""
@@ -1524,10 +1595,41 @@ def commission_selection(db: Session, form: Form):
             .filter(Expert.fields.any(form.field_id), User.status == UserStatus.ACTIVE, Role.code == "expert")
             .order_by(Expert.load, Expert.id).all())
     substitutes = {e.substitute for e in rows if e.status in (ExpertStatus.VACATION, ExpertStatus.BUSINESS_TRIP)}
-    candidates = [dict(id=e.id, name=e.user.full_name, chair=e.user_id in chairs, substitute=e.id in substitutes)
+    loads = dict(db.query(FormAssignment.expert_id, func.count(FormAssignment.id)).filter(
+        FormAssignment.status == AssignmentStatus.ACTIVE,
+        FormAssignment.expert_id.in_([e.id for e in rows])
+    ).group_by(FormAssignment.expert_id).all())
+    candidates = [dict(id=e.id, name=e.user.full_name, chair=e.user_id in chairs,
+                       substitute=e.id in substitutes, load=loads.get(e.id, 0))
                   for e in rows if e.status == ExpertStatus.AVAILABLE and not conflicted(e, form.author_id, excluded)]
-    candidates.sort(key=lambda e: not e["substitute"])
-    return dict(minimum=minimum, quorum=quorum, candidates=candidates)
+    candidates.sort(key=lambda e: (not e["substitute"], e["load"]))
+    return dict(route=route, minimum=minimum, quorum=quorum, candidates=candidates)
+
+
+@app.post('/secretary/forms/{form_id}/start', response_model=SecretaryCard, tags=['Secretary'])
+def start_review(form_id: int, data: StartReview, db: Session = Depends(get_db),
+                 user: User = Depends(require_role('IECC_secretary'))):
+    form = secretary_visible_forms(db.query(Form)).filter_by(id=form_id).with_for_update(of=Form).first()
+    if not form:
+        raise HTTPException(404, "Заявка не найдена")
+    if form.field_id != data.field_id or latest_event_id(db, form_id) != data.event_id:
+        raise HTTPException(409, "Заявка изменилась. Обновите карточку перед назначением")
+    field = db.query(Field).filter_by(id=data.field_id, is_active=True).with_for_update(read=True).first()
+    if not field:
+        raise HTTPException(409, "Направление отключено. Обновите карточку заявки")
+    if form.status == FormStatus.ACCEPTED:
+        if data.inspection is not None:
+            raise HTTPException(409, "Заявка уже принята. Обновите карточку")
+    else:
+        apply_inspection(db, form, data.inspection, user, True)
+        db.flush()
+    action = route_event(field)
+    if confirmed_route(db, form) != ROUTE_EVENTS[action]:
+        record_form_event(db, form, user.id, action, form.status, form.status, field.name)
+        db.flush()
+    # The form stays locked until all eligibility checks and assignments succeed.
+    assign_experts(form_id, data.model_copy(update={"event_id": latest_event_id(db, form_id)}), db, user)
+    return secretary_form_detail(form_id, db, user)
 
 
 @app.post('/secretary/forms/{form_id}/assign', tags=['Secretary'], summary='Назначить экспертов')

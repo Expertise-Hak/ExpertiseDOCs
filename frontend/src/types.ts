@@ -108,10 +108,12 @@ export interface Form {
   publication_date: string | null;
   field_id: number | null;
   field_name: string | null;
+  assigned_group?: { id: number; name: string; chair: boolean; completed: boolean }[];
+  group_preview?: NonNullable<Form['selection']> & { route: 'А' | 'Б' };
   selection?: {
     minimum: number;
     quorum: number;
-    candidates: { id: number; name: string; chair: boolean; substitute: boolean }[];
+    candidates: { id: number; name: string; chair: boolean; substitute: boolean; load?: number }[];
   };
   active_fields?: Field[];
   event_id?: number;

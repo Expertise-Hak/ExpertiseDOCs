@@ -115,8 +115,8 @@ def review_pdf(comment=None):
     return output.getvalue()
 
 
-@pytest.mark.parametrize("withdraw_first", [False, True], ids=["accept", "withdraw"])
-def test_review_lifecycle_with_documents_and_access_errors(client, db, account, withdraw_first, connection, monkeypatch):
+@pytest.mark.parametrize("flow", ["accept", "withdraw", "start"])
+def test_review_lifecycle_with_documents_and_access_errors(client, db, account, flow, connection, monkeypatch):
     _, _, _, author = account()
     _, _, _, other = account()
     _, _, _, office = account("IECC_secretary")
@@ -266,7 +266,41 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
     assert client.post(withdrawal, json=payload, headers=other).status_code == 404
     assert client.post(withdrawal, json=payload, headers=office).status_code == 403
     assert client.post(withdrawal, json={"revision": revision - 1}, headers=author).status_code == 409
-    if withdraw_first:
+    if flow == "start":
+        preview = current["group_preview"]
+        assert preview["route"] == "Б" and current["route"] is None
+        ids = [expert.id]
+        directory = f"/admin/fields/{field.id}/experts"
+        assert client.get(directory, headers=office).status_code == 403
+        for name in ("Второй эксперт", "Третий эксперт"):
+            uid, _, _, _ = account("expert", full_name=name)
+            member = Expert(user_id=uid, full_name=name, work_position="Эксперт", subdivision="Отдел")
+            db.add(member)
+            db.commit()
+            ids.append(member.id)
+            url = f"{directory}/{member.id}"
+            assert client.put(url, json={"enabled": True}, headers=office).status_code == 403
+            for enabled in (True, False, True):
+                assert checked(client.put(url, json={"enabled": enabled}, headers=admin))["enabled"] == enabled
+        assert {e["id"] for e in checked(client.get(directory, headers=admin)) if e["enabled"]} == set(ids)
+        start = office_path + "/start"
+        data = dict(event_id=current["event_id"], field_id=field.id, inspection=inspection,
+                    expert_ids=ids, chair_id=expert.id)
+        assert client.post(start, json=data, headers=author).status_code == 403
+        assert client.post(start, json=data, headers=office).status_code == 409
+        unchanged = checked(client.get(office_path, headers=office))
+        assert unchanged["event_id"] == current["event_id"] and unchanged["route"] is None
+        assert unchanged["inspections"] == current["inspections"] and not unchanged["assigned_group"]
+        checked(client.put(f"/admin/chairs/{expert_user}", headers=admin, json=dict(enabled=True, revision=0)))
+        for invalid in ({"event_id": 1}, {"inspection": None}, {"inspection": {**inspection, "marks": {}}}):
+            assert client.post(start, json={**data, **invalid}, headers=office).status_code == 409
+        started = checked(client.post(start, json=data, headers=office))
+        assert started["status"] == "under_review" and started["route"] == "Б"
+        assert {e["id"] for e in started["assigned_group"]} == set(ids)
+        assert client.post(start, json=data, headers=office).status_code == 409
+        assert len(checked(client.get("/expert/assignments", headers=reviewer))) == 1
+        return
+    if flow == "withdraw":
         result = checked(client.post(withdrawal, json=payload, headers=author))
         assert result["status"] == "withdrawn" and len(result["versions"]) == 2
         assert result["history"][-1]["to_status"] == "withdrawn"
@@ -326,6 +360,8 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
     selection = card["selection"]
     assert selection["minimum"] == 3 and selection["quorum"] == 2
     assert {item["id"] for item in selection["candidates"]} == set(members)
+    assert all(item["load"] == 0 for item in selection["candidates"])
+    assert card["assigned_group"] == []
     team = dict(expert_ids=members, event_id=card["event_id"], chair_id=expert.id)
     assert client.post(assign, json=team, headers=office).status_code == 409
     checked(client.put(f"/admin/chairs/{expert_user}", headers=admin, json=dict(enabled=True, revision=0)))
@@ -340,6 +376,10 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
         JOIN chair_authority_events a ON a.id = c.chair_authority_id WHERE c.form_id = :fid
     """), {"fid": draft["id"]}).one()
     assert snapshot == ("Б", 3, 2, expert_user)
+    group = checked(client.get(office_path, headers=office))["assigned_group"]
+    assert {item["id"] for item in group} == set(members)
+    assert [item["id"] for item in group if item["chair"]] == [expert.id]
+    assert not any(item["completed"] for item in group)
     assert not db.scalar(text("SELECT has_table_privilege(current_user, 'form_commissions', 'UPDATE')"))
     assert not db.scalar(text("SELECT has_table_privilege(current_user, 'form_commissions', 'DELETE')"))
     assert client.post(assign, json={**team, "chair_id": members[-1]}, headers=office).status_code == 409
@@ -459,6 +499,9 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
         routed_again = checked(client.post(routing, headers=office,
                                            json=dict(field_id=field.id, event_id=accepted_again["event_id"])))
         checked(client.post(assign, headers=office, json=dict(team, event_id=routed_again["event_id"])))
+        group = checked(client.get(office_path, headers=office))["assigned_group"]
+        assert len(group) == len(members)
+        assert {item["id"] for item in group} == set(members)
         fresh = checked(client.get("/expert/assignments", headers=reviewer))
         assert len(fresh) == 1 and fresh[0]["assignment_id"] != rows[0]["assignment_id"]
         assert checked(client.get(f"/expert/assignments/{fresh[0]['assignment_id']}", headers=reviewer))["document_versions"] == {}
