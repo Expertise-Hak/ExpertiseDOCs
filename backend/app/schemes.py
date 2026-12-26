@@ -1,4 +1,4 @@
-from pydantic import StrictBool, BaseModel, EmailStr, Field, ConfigDict, field_validator
+from pydantic import StrictBool, StrictInt, BaseModel, EmailStr, Field, ConfigDict, field_validator, model_validator
 from typing import Optional
 from datetime import date, datetime
 from decimal import Decimal
@@ -46,6 +46,8 @@ class RoleUpdate(BaseModel):
 
 class FieldCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
+    route: str = Field(default='Б', pattern='^[АБ]$')
+    description: str | None = Field(default=None, max_length=4000)
 
     @field_validator('name')
     @classmethod
@@ -54,10 +56,6 @@ class FieldCreate(BaseModel):
         if not value:
             raise ValueError('Укажите название направления')
         return value
-
-
-class FieldUpdate(BaseModel):
-    is_active: StrictBool
 
 
 class UserStatusUpdate(BaseModel):
@@ -153,6 +151,7 @@ class FormResponse(BaseModel):
     status_label: str
     status_message: str
     type: str | None
+    type_label: str | None = None
     title: str | None
     author_organization: str | None
     editor: str | None
@@ -281,7 +280,6 @@ class SecretaryCard(FormResponse):
     opinions: list[dict] = Field(default_factory=list)
     conclusion_drafts: list[dict] = Field(default_factory=list)
     selection: dict | None = None
-    assigned_group: list[dict] = Field(default_factory=list)
     route: str | None
     event_id: int | None
     active_fields: list[FieldOption]
@@ -294,3 +292,168 @@ class SecretaryCard(FormResponse):
 class ChairChange(BaseModel):
     enabled: StrictBool
     revision: int = Field(ge=0, strict=True)
+
+
+class AdminUserCreate(UserRegister):
+    role_name: str = Field(default="author", min_length=1, max_length=100)
+
+
+class FieldUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    route: str | None = Field(default=None, pattern="^[АБ]$")
+    description: str | None = Field(default=None, max_length=4000)
+    is_active: StrictBool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def normalize_field_name(cls, value):
+        return " ".join(value.split()) if value is not None else value
+
+    @model_validator(mode="after")
+    def validate_patch_values(self):
+        for key in ("name", "route", "is_active"):
+            if key in self.model_fields_set and getattr(self, key) is None:
+                raise ValueError(f"Поле {key} не может быть пустым")
+        return self
+
+
+class DirectoryCreate(BaseModel):
+    code: str = Field(min_length=1, max_length=100, pattern="^[a-zA-Z0-9_-]+$")
+    name: str = Field(min_length=1, max_length=255)
+
+    @field_validator("name")
+    @classmethod
+    def normalize_directory_name(cls, value):
+        value = " ".join(value.split())
+        if not value:
+            raise ValueError("Укажите название записи")
+        return value
+
+
+class DirectoryUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    is_active: StrictBool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def normalize_directory_update(cls, value):
+        value = " ".join(value.split()) if value is not None else value
+        if value == "":
+            raise ValueError("Укажите название записи")
+        return value
+
+    @model_validator(mode="after")
+    def validate_patch_values(self):
+        for key in ("name", "is_active"):
+            if key in self.model_fields_set and getattr(self, key) is None:
+                raise ValueError(f"Поле {key} не может быть пустым")
+        return self
+
+
+class ReviewOptionUpdate(BaseModel):
+    label: str | None = Field(default=None, min_length=1, max_length=500)
+    description: str | None = Field(default=None, max_length=4000)
+    is_active: StrictBool | None = None
+    sort_order: StrictInt | None = Field(default=None, ge=0, le=10000)
+
+    @field_validator("label")
+    @classmethod
+    def normalize_option_label(cls, value):
+        value = " ".join(value.split()) if value is not None else value
+        if value == "":
+            raise ValueError("Укажите формулировку")
+        return value
+
+    @model_validator(mode="after")
+    def validate_patch_values(self):
+        for key in ("label", "is_active", "sort_order"):
+            if key in self.model_fields_set and getattr(self, key) is None:
+                raise ValueError(f"Поле {key} не может быть пустым")
+        return self
+
+
+class ExpertCreate(BaseModel):
+    user_id: StrictInt = Field(gt=0)
+    work_position: str = Field(min_length=1, max_length=255)
+    subdivision: str = Field(min_length=1, max_length=255)
+    fields: list[StrictInt] = Field(default_factory=list)
+    status: str = "available"
+    substitute: StrictInt | None = Field(default=None, gt=0)
+    absence_from: date | None = None
+    absence_to: date | None = None
+
+    @model_validator(mode="after")
+    def validate_absence(self):
+        if self.absence_from and self.absence_to and self.absence_from > self.absence_to:
+            raise ValueError("Дата начала отсутствия должна быть не позже даты окончания")
+        if len(set(self.fields)) != len(self.fields):
+            raise ValueError("Направление эксперта указано несколько раз")
+        return self
+
+
+class ExpertUpdate(BaseModel):
+    work_position: str | None = Field(default=None, min_length=1, max_length=255)
+    subdivision: str | None = Field(default=None, min_length=1, max_length=255)
+    fields: list[StrictInt] | None = None
+    status: str | None = None
+    substitute: StrictInt | None = Field(default=None, gt=0)
+    clear_substitute: StrictBool = False
+    absence_from: date | None = None
+    absence_to: date | None = None
+    clear_absence: StrictBool = False
+
+    @model_validator(mode="after")
+    def validate_update(self):
+        if self.fields is not None and len(set(self.fields)) != len(self.fields):
+            raise ValueError("Направление эксперта указано несколько раз")
+        if not self.clear_absence and self.absence_from and self.absence_to and self.absence_from > self.absence_to:
+            raise ValueError("Дата начала отсутствия должна быть не позже даты окончания")
+        if self.clear_substitute and self.substitute is not None:
+            raise ValueError("Нельзя одновременно указать замещающего и очистить его")
+        for key in ("work_position", "subdivision", "fields", "status"):
+            if key in self.model_fields_set and getattr(self, key) is None:
+                raise ValueError(f"Поле {key} не может быть пустым")
+        for key in ("substitute", "absence_from", "absence_to"):
+            if key in self.model_fields_set and getattr(self, key) is None:
+                raise ValueError(f"Для очистки поля {key} используйте соответствующий флаг очистки")
+        if self.clear_absence and (self.absence_from is not None or self.absence_to is not None):
+            raise ValueError("Нельзя одновременно очистить отсутствие и указать даты")
+        return self
+
+
+class CommissionSettingUpdate(BaseModel):
+    minimum: StrictInt = Field(ge=1, le=50)
+    quorum: StrictInt = Field(ge=1, le=50)
+
+    @model_validator(mode="after")
+    def validate_quorum(self):
+        if self.quorum > self.minimum:
+            raise ValueError("Кворум не может превышать минимальный состав")
+        return self
+
+
+class DocumentTemplateCreate(BaseModel):
+    code: str = Field(min_length=1, max_length=100, pattern="^[a-z][a-z0-9_-]*$")
+    name: str = Field(min_length=1, max_length=255)
+    content: str = Field(min_length=1, max_length=30000)
+
+    @field_validator("name", "content")
+    @classmethod
+    def normalize_template_text(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("Поле не может быть пустым")
+        return value
+
+
+class DocumentTemplateUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    content: str = Field(min_length=1, max_length=30000)
+
+    @field_validator("name", "content")
+    @classmethod
+    def normalize_template_update(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("Поле не может быть пустым")
+        return value

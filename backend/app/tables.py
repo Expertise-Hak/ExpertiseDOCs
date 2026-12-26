@@ -6,7 +6,7 @@ from sqlalchemy import (
     Date, DateTime, Boolean, Numeric,
     Enum, CheckConstraint, UniqueConstraint, func
 )
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import declarative_base, relationship
 
 
@@ -92,6 +92,7 @@ class Field(Base):
     name = Column(String(255), nullable=False)
     description = Column(Text)
     is_active = Column(Boolean, nullable=False, default=True)
+    route = Column(String(1), nullable=False, default='Б')
 
 
 class MaterialType(Base):
@@ -144,6 +145,7 @@ class Form(Base):
     id = Column(BigInteger, primary_key=True)
     author_id = Column(BigInteger, ForeignKey('users.id', ondelete='RESTRICT'), nullable=False)
     type = Column(String(100))
+    type_label_snapshot = Column(String(255))
     title = Column(String(1000))
     author_organization = Column(String(500))
     editor = Column(String(255))
@@ -155,6 +157,8 @@ class Form(Base):
     publication_place = Column(String(500))
     publication_date = Column(Date)
     field_id = Column(BigInteger, ForeignKey('fields.id', ondelete='RESTRICT'))
+    field_name_snapshot = Column(String(255))
+    field_route_snapshot = Column(String(1))
     files_id = Column(ARRAY(BigInteger), nullable=False, default=list)
     status = Column(Enum(FormStatus, name='form_status', values_callable=lambda enum_cls: [e.value for e in enum_cls]), nullable=False, default=FormStatus.DRAFT)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -255,6 +259,8 @@ class Expert(Base):
     fields = Column(ARRAY(BigInteger), nullable=False, default=list)
     status = Column(Enum(ExpertStatus, name='expert_status', values_callable=lambda enum_cls: [e.value for e in enum_cls]), nullable=False, default=ExpertStatus.AVAILABLE)
     substitute = Column(BigInteger, ForeignKey('experts.id', ondelete='RESTRICT'))
+    absence_from = Column(Date)
+    absence_to = Column(Date)
     load = Column(Integer, nullable=False, default=0)
     user = relationship('User')
     substitute_expert = relationship("Expert", remote_side=[id])
@@ -338,3 +344,37 @@ class AuthorDetails(Base):
     supervisor = Column(String(255), nullable=False, default="")
     russian_title = Column(String(1000), nullable=False, default="")
     invalidated_through = Column(Integer, nullable=False, default=0)
+
+
+class CommissionSetting(Base):
+    __tablename__ = "commission_settings"
+    route = Column(String(1), primary_key=True)
+    minimum = Column(Integer, nullable=False)
+    quorum = Column(Integer, nullable=False)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+    id = Column(BigInteger, primary_key=True)
+    actor_id = Column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    action = Column(String(100), nullable=False)
+    object_type = Column(String(100))
+    object_id = Column(String(100))
+    ip_address = Column(String(64))
+    details = Column(JSONB, nullable=False, default=dict)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    actor = relationship("User")
+
+
+class DocumentTemplate(Base):
+    __tablename__ = "document_templates"
+    id = Column(BigInteger, primary_key=True)
+    code = Column(String(100), nullable=False)
+    name = Column(String(255), nullable=False)
+    content = Column(Text, nullable=False)
+    version = Column(Integer, nullable=False)
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_by = Column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    creator = relationship("User")
+    __table_args__ = (UniqueConstraint("code", "version"),)
