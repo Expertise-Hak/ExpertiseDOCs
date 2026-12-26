@@ -144,14 +144,24 @@ def finish(fid: int, file: UploadFile = File(...), event_id: int = FormField(...
 
 @router.get("/forms/{fid}/external-result")
 def response_pdf(fid: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    is_author = False
+    if user.role.code == "author":
+        is_author = db.query(Form.id).filter(
+            Form.id == fid, Form.author_id == user.id, Form.deleted_at.is_(None)
+        ).first() is not None
+        if not is_author:
+            raise HTTPException(404, "Ответ не найден")
     state = latest(db, fid)
     if not state or state.stage != "result":
         raise HTTPException(404, "Ответ не найден")
-    if user.role.code != "IECC_secretary" and not (user.role.code == "expert" and
-            db.query(FormAssignment).join(Expert).join(Form, Form.id == FormAssignment.form_id).filter(
-                FormAssignment.form_id == fid, FormAssignment.status == AssignmentStatus.ACTIVE,
-                FormAssignment.submission_version == state.submission_version, Expert.user_id == user.id,
-                Form.status == FormStatus.UNDER_REVIEW).first()):
+    is_expert = user.role.code == "expert" and db.query(FormAssignment).join(Expert).join(
+        Form, Form.id == FormAssignment.form_id
+    ).filter(
+        FormAssignment.form_id == fid, FormAssignment.status == AssignmentStatus.ACTIVE,
+        FormAssignment.submission_version == state.submission_version, Expert.user_id == user.id,
+        Form.status == FormStatus.UNDER_REVIEW
+    ).first() is not None
+    if user.role.code != "IECC_secretary" and not (is_author or is_expert):
         raise HTTPException(403, "Нет доступа к ответу")
     stored = db.get(StoredFile, state.file_id)
     if not stored or not Path(stored.storage_path).is_file():
