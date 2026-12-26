@@ -81,3 +81,78 @@ test('directions support cancel, error, disable and restore without losing old r
   await expect(page.getByText(/С правом председательства · 1/)).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 });
+
+test('admin records vacation and substitute, audits the change, exports and validates quorum', async ({ page }) => {
+  const people = ['Сидоров Сергей', 'Иванова Анна'].map((full_name, i) => ({
+    id: 21 + i, user_id: 31 + i, email: 'expert' + i + '@example.test', full_name,
+    subdivision: 'Институт', work_position: 'Профессор', fields: [{ id: 1, name: 'Физика' }],
+    status: 'available', user_status: 'active', load: i ? 0 : 1, substitute: null,
+  }));
+  let settings = { route: 'Б', minimum: 3, quorum: 2 };
+  let auditQuery = '';
+  let exportQuery = '';
+  await page.route('**/*', async route => {
+    const req = route.request();
+    const { pathname, searchParams } = new URL(req.url());
+    let json: unknown;
+    if (pathname === '/login') json = { access_token: 'fixture', refresh_token: 'fixture', token_type: 'bearer' };
+    else if (pathname === '/me') json = { id: 8, role: 'admin', full_name: 'Тест Администратор', email: 'admin@example.test' };
+    else if (pathname === '/admin/chairs' || pathname === '/admin/users') json = [];
+    else if (pathname === '/admin/fields') json = [{ id: 1, name: 'Физика', route: 'Б', is_active: true }];
+    else if (pathname === '/admin/experts') json = people;
+    else if (pathname === '/admin/experts/21' && req.method() === 'PATCH') {
+      const changes = req.postDataJSON();
+      expect(changes).toMatchObject({ status: 'vacation', substitute: 22, absence_from: '2027-01-10', absence_to: '2027-01-20' });
+      expect(changes).not.toHaveProperty('fields');
+      json = Object.assign(people[0], changes);
+    } else if (pathname === '/admin/audit') {
+      auditQuery = searchParams.get('action') || '';
+      json = [{ id: 5, actor_id: 8, actor_name: 'Тест Администратор', created_at: '2026-01-01T10:00:00Z',
+        ip_address: '127.0.0.1', object_type: 'expert', object_id: '21', action: 'expert_updated', details: { status: people[0].status } }];
+    } else if (pathname === '/admin/audit/export') {
+      exportQuery = searchParams.get('action') || '';
+      return route.fulfill({ contentType: 'text/csv', body: 'id,action\n5,expert_updated' });
+    } else if (pathname === '/admin/commission-settings') json = [settings];
+    else if (pathname === '/admin/commission-settings/%D0%91') {
+      settings = { ...settings, ...req.postDataJSON() };
+      json = settings;
+    } else return route.continue();
+    await route.fulfill({ json });
+  });
+  await page.goto('/');
+  await page.locator('#email').fill('admin@example.test');
+  await page.locator('#password').fill('fixture');
+  await page.getByRole('button', { name: 'Войти', exact: true }).click();
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('Реестр экспертов').click();
+  await button('Изменить профиль — Сидоров Сергей').click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Статус эксперта').selectOption('vacation');
+  await dialog.getByLabel('Замещающий эксперт').selectOption('22');
+  await dialog.getByLabel('Начало отсутствия').fill('2027-01-10');
+  await dialog.getByLabel('Конец отсутствия').fill('2027-01-20');
+  await dialog.getByRole('button', { name: 'Сохранить' }).click();
+  await expect(page.getByText('Замещает — Иванова Анна')).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 750 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await button('Журнал аудита').click();
+  await page.getByLabel('Действие', { exact: true }).fill('expert_updated');
+  await button('Применить фильтры').click();
+  await expect.poll(() => auditQuery).toBe('expert_updated');
+  await page.getByText('Подробности', { exact: true }).click();
+  await expect(page.getByText(/"vacation"/)).toBeVisible();
+  const download = page.waitForEvent('download');
+  await button('Скачать CSV').click();
+  expect((await download).suggestedFilename()).toBe('audit-log.csv');
+  expect(exportQuery).toBe('expert_updated');
+  await button('Справочники и маршруты').click();
+  await button('Изменить маршрут Б').click();
+  await dialog.getByLabel('Кворум').fill('4');
+  await dialog.getByRole('button', { name: 'Сохранить' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('Кворум не может превышать');
+  await dialog.getByLabel('Минимальный состав').fill('5');
+  await dialog.getByRole('button', { name: 'Сохранить' }).click();
+  await expect(page.getByText('Настройки маршрута Б сохранены')).toBeVisible();
+  expect(settings).toEqual({ route: 'Б', minimum: 5, quorum: 4 });
+});

@@ -72,6 +72,10 @@ export interface FormFile {
 }
 
 export interface Form {
+  external_review?: { stage: 'waiting' | 'po' | 'feu' | 'cispt' | 'approved' | 'returned' | 'sent' | 'result';
+    note: string; recipient: string; reference: string; created_at: string; file_id?: number | null;
+    submission_version: number }[];
+  conclusion_proposal?: { text?: string; issue?: string } | null;
   all_authors_are_students?: boolean;
   id: number;
   author_id: number;
@@ -117,6 +121,7 @@ export interface Form {
   } | null;
   previous_opinions?: (NonNullable<Form['opinions']>[number] & { submission_version: number | null })[];
   assigned_group?: { id: number; name: string; chair: boolean; completed: boolean }[];
+  replacements?: NonNullable<Form['selection']>['candidates'];
   group_preview?: NonNullable<Form['selection']> & { route: 'А' | 'Б' };
   selection?: {
     minimum: number;

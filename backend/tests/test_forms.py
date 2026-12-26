@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
@@ -14,6 +14,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app import material_uploads, review_documents
+from app.main import working_days_between
 from app.file_storage import FileStorage, MATERIAL_PREFIX, REVIEW_PREFIX
 from app.tables import Expert, Field, Form, FormEvent, FormStatus, ReviewOption
 
@@ -81,6 +82,41 @@ def test_draft_ownership_and_role_boundaries(client, account):
     assert response.status_code == 422
     assert response.json()["detail"]["missing"]
     assert checked(client.get(path, headers=author))["status"] == "draft"
+
+
+def test_admin_audit_is_not_available_to_secretary_or_expert(client, account):
+    _, _, _, secretary = account("IECC_secretary")
+    _, _, _, expert = account("expert")
+    _, _, _, author = account()
+    _, _, _, admin = account("admin")
+    for headers in (secretary, expert, author):
+        assert client.get("/admin/audit", headers=headers).status_code == 403
+        assert client.get("/admin/audit/export?format=csv", headers=headers).status_code == 403
+    assert client.get("/admin/audit", headers=admin).status_code == 200
+    assert client.get("/admin/audit/export?format=csv", headers=admin).status_code == 200
+
+
+def test_submission_deadline_counts_weekdays_and_excludes_today():
+    monday = date(2026, 1, 12)
+    assert working_days_between(monday, date(2026, 1, 30)) == 14
+    assert working_days_between(monday, date(2026, 2, 2)) == 15
+    assert working_days_between(monday, monday) == 0
+
+
+def test_foreign_submission_requires_russian_abstract(client, account, db):
+    _, _, _, author = account()
+    field = Field(code="foreign-test", name="Иностранный материал")
+    db.add(field)
+    db.commit()
+    draft = checked(client.post("/forms", headers=author, json={
+        "title": "Foreign article", "type": "article", "language": "en",
+        "publication_place": "Journal", "publication_date": str(date.today() + timedelta(days=30)),
+        "field": field.name, "print_sheets": 1,
+    }), 201)
+    response = client.post(f"/forms/{draft['id']}/submit", headers=author,
+                           json={"confirm_completeness": True})
+    assert response.status_code == 422
+    assert "реферат на русском языке" in response.json()["detail"]["missing"]
 
 
 @pytest.mark.parametrize(("filename", "content", "status"), [
@@ -308,6 +344,16 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
         assert len(checked(client.get("/expert/assignments", headers=reviewer))) == 1
         return
     if flow == "withdraw":
+        form = db.get(Form, draft["id"])
+        form.status = FormStatus.VALUES_CHECK
+        form.updated_at = datetime.now(timezone.utc)
+        db.add(FormEvent(form_id=form.id, actor_id=None,
+                         action="verification_started", from_status="submitted",
+                         to_status=FormStatus.VALUES_CHECK.value))
+        db.commit()
+        checking = checked(client.get(path, headers=author))
+        assert checking["status"] == "values_check" and "withdraw" in checking["available_actions"]
+        payload["revision"] = checking["revision"]
         result = checked(client.post(withdrawal, json=payload, headers=author))
         assert result["status"] == "withdrawn" and len(result["versions"]) == 2
         assert result["history"][-1]["to_status"] == "withdrawn"
@@ -408,6 +454,10 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
     assert preview.headers["cache-control"] == "no-store"
     document = task + f"/documents/{upload['id']}/review"
     assert client.get(document, headers=unassigned).status_code == 404
+    hints = client.get(document + "/hints", headers=reviewer)
+    assert hints.status_code == 200 and hints.json()["pages"] == 1 and hints.json()["hints"] == []
+    assert "требуют проверки" in hints.json()["notice"]
+    assert client.get(document + "/hints", headers=unassigned).status_code == 404
     assert client.get(document + "/pdf", headers=reviewer).content == original_pdf
     revisions = [review_pdf("Первый"), review_pdf("Второй"), review_pdf("Третий")]
     for index, content in enumerate(revisions):
@@ -481,6 +531,8 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
     opinions = checked(client.get(office_path, headers=office))["opinions"]
     assert len(opinions) == 3 and opinions[0]["version"] == 2
     assert opinions[0]["opinion"]["wording"] == {"А": option.label}
+    proposal = checked(client.get(office_path, headers=office))["conclusion_proposal"]["text"]
+    assert title in proposal and proposal.count(option.label) == 1
     assert "opinions" not in checked(client.get(path, headers=author))
     assert not db.scalar(text("SELECT has_table_privilege(current_user, 'opinion_records', 'UPDATE,DELETE')"))
     for version in (1, 2):
@@ -634,6 +686,11 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
     agree = {"version": 2, "action": "agree"}
     assert client.post(sign, json=agree, headers=unassigned).status_code == 404
     assert client.get(path + "/conclusion/2/pdf", headers=author).status_code == 404
+    registry_path = office_path + "/registry"
+    archive = dict(version=2, action="archive")
+    assert client.post(registry_path, headers=office, json=archive).status_code == 409
+    assert client.get(office_path + "/conclusion/2/pdf", headers=office).status_code == 404
+    assert not checked(client.get("/secretary/registry", headers=office))
     assert client.post(sign, json=dict(agree, version=1), headers=reviewer).status_code == 409
     assert client.post(sign, json=dict(agree, action="disagree"), headers=reviewer).status_code == 422
     with connection.begin_nested() as scenario:
@@ -641,6 +698,40 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
         assert client.post(sign, json=agree, headers=colleagues[0]).status_code == 409
         assert client.post(sign, json=approve, headers=reviewer).status_code == 409
         assert client.get(path + "/conclusion/2/pdf", headers=author).status_code == 404
+        external = f"/forms/{draft['id']}/external"
+        office_card = checked(client.get(office_path, headers=office))
+        waiting = checked(client.post(external, headers=office, json={
+            "event_id": office_card["event_id"], "stage": "waiting", "note": "Нет единого мнения",
+            "recipient": "Ответственный автор"
+        }))
+        assert waiting["stage"] == "waiting"
+        assert client.get(office_path, headers=office).status_code == 200
+        assert client.post(external, headers=author, json={"event_id": 1, "stage": "feu"}).status_code == 403
+        assert client.post(f"/secretary/forms/{draft['id']}/external-result", headers=office,
+                           data={"event_id": 1, "note": "Преждевременно"},
+                           files={"file": ("result.pdf", original_pdf, "application/pdf")}).status_code == 409
+        author_card = checked(client.get(path, headers=author))
+        po = checked(client.post(external, headers=author, json={
+            "event_id": author_card["revision"], "stage": "po", "note": "СЗ подготовлена", "reference": "СЗ-01"
+        }))
+        assert po["stage"] == "po"
+        for stage, note in (("feu", "Согласовано"), ("cispt", "Согласовано"),
+                            ("approved", "Согласовано"), ("sent", "Материалы направлены")):
+            state_card = checked(client.get(office_path, headers=office))
+            step = checked(client.post(external, headers=office, json={
+                "event_id": state_card["event_id"], "stage": stage, "note": note,
+            }))
+            assert step["stage"] == stage
+        sent_card = checked(client.get(office_path, headers=office))
+        result_url = f"/secretary/forms/{draft['id']}/external-result"
+        result = client.post(result_url, headers=office, data={
+            "event_id": sent_card["event_id"], "note": "Дополнительная проверка завершена"
+        }, files={"file": ("result.pdf", original_pdf, "application/pdf")})
+        assert result.status_code == 200, result.text
+        assert client.get(path, headers=author).json()["status"] == "under_review"
+        assert client.get(f"/forms/{draft['id']}/external-result", headers=reviewer).content == original_pdf
+        assert client.get(f"/forms/{draft['id']}/external-result", headers=unassigned).status_code == 403
+        assert client.get(f"/forms/{draft['id']}/external-result", headers=office).status_code == 200
         scenario.rollback()
     for headers in [reviewer, *colleagues]:
         assert checked(client.get("/expert/conclusions", headers=headers))[0]["version"] == 2
@@ -665,7 +756,32 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
     assert client.get(path + "/conclusion/2/pdf", headers=author).content.startswith(b"%PDF")
     docx = client.get(path + "/conclusion/2/docx", headers=author)
     assert "ЭЗ-01" in Document(BytesIO(docx.content)).paragraphs[0].text
+    for denied in (author, admin, reviewer):
+        assert client.get("/secretary/registry", headers=denied).status_code == 403
+        assert client.post(registry_path, headers=denied, json=archive).status_code == 403
+        assert client.get(office_path + "/conclusion/2/pdf", headers=denied).status_code == 403
+    assert client.post(registry_path, headers=office, json=dict(archive, version=1)).status_code == 409
+    assert client.get(office_path + "/conclusion/2/pdf", headers=office).content.startswith(b"%PDF")
+    entry, = checked(client.get("/secretary/registry", headers=office))
+    assert entry["number"] == "ЭЗ-01" and len(entry["signatures"]) == 3 and not entry["delivery"]
     repeat = dict(original_id=draft["id"], changes="Новые данные")
+    with connection.begin_nested() as pre_archive:
+        linked = checked(client.post("/forms", json=repeat, headers=author), 201)
+        assert linked["original_id"] == draft["id"] and linked["status"] == "draft"
+        assert checked(client.get(path, headers=author))["conclusion"] == approved["conclusion"]
+        pre_archive.rollback()
+    for method in ("failed", "manual", "manual", "archive", "archive"):
+        checked(client.post(registry_path, headers=office, json=dict(archive, action=method)))
+    assert client.post(registry_path, headers=office, json=dict(archive, action="scan")).status_code == 409
+    entry, = checked(client.get("/secretary/registry", headers=office))
+    assert entry["status"] == "archived" and entry["delivery"] == "conclusion_manual"
+    assert int(entry["retain_until"][:4]) == int(entry["archived_at"][:4]) + 3
+    archived = checked(client.get(path, headers=author))
+    assert archived["status"] == "archived" and archived["conclusion"] == approved["conclusion"]
+    events = [item["action"] for item in archived["history"]]
+    assert events.count("conclusion_archive") == events.count("conclusion_manual") == 1
+    assert client.get(path + "/conclusion/2/pdf", headers=author).content.startswith(b"%PDF")
+    assert client.get(path + "/conclusion/2/pdf", headers=other).status_code == 404
     assert client.post("/forms", json=repeat, headers=other).status_code == 404
     assert client.post("/forms", json=dict(repeat, changes=" "), headers=author).status_code == 422
     new = checked(client.post("/forms", json=repeat, headers=author), 201)

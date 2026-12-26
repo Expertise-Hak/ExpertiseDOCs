@@ -1,7 +1,10 @@
 def test_roster_is_admin_only_and_excludes_secrets(client, account):
     uid, credentials, _, author = account()
     _, _, _, admin = account('admin')
+    _, _, _, secretary = account('IECC_secretary')
     assert client.get('/admin/users', headers=author).status_code == 403
+    assert client.get('/admin/audit', headers=secretary).status_code == 403
+    assert client.get('/admin/audit/export', headers=secretary).status_code == 403
     response = client.get('/admin/users', headers=admin)
     assert response.status_code == 200
     row = next(item for item in response.json() if item['id'] == uid)

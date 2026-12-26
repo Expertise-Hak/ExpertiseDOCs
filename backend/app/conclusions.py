@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import require_role
 from app.database import get_db
+from app.dependencies.permissions import secretary_visible_forms
 from app.tables import FinalConclusion, Form, FormEvent, FormStatus, User
 
 router = APIRouter()
@@ -33,10 +34,26 @@ class Action(BaseModel):
     reason: str = Field(default="", max_length=2000)
 
 
+class RegistryAction(BaseModel):
+    version: int = Field(strict=True, gt=0)
+    action: Literal["scan", "manual", "failed", "archive"]
+
+
+REGISTRY_ACTIONS = {
+    "scan": ("conclusion_scan", "Передача скана подтверждена"),
+    "manual": ("conclusion_manual", "Оригинал выдан лично"),
+    "failed": ("conclusion_failed", "Ошибка отправки скана"),
+    "archive": ("conclusion_archive", "Передано в архив"),
+}
+
+
 def current_edition(db, fid):
     row = db.execute(text("""
         SELECT version, number, registered_on, registered_at, document
-        FROM registered_conclusions WHERE form_id=:fid ORDER BY version DESC LIMIT 1
+        FROM registered_conclusions WHERE form_id=:fid
+          AND NOT EXISTS (SELECT 1 FROM final_conclusions fc
+              WHERE fc.form_id=:fid AND fc.version=registered_conclusions.version AND fc.status='rejected')
+        ORDER BY version DESC LIMIT 1
     """), {"fid": fid}).mappings().first()
     if not row:
         return None
@@ -92,6 +109,29 @@ def lock_form(db, fid):
     return form
 
 
+def proposal(db, form):
+    """Propose editable text with the same checks as registration."""
+    if form.status != FormStatus.AWAITING_APPROVEMENT or current_edition(db, form.id):
+        return None
+    try:
+        review = commission(db, form.id)
+    except HTTPException as error:
+        if error.status_code != 409:
+            raise
+        return {"issue": error.detail}
+    clauses = sorted({f"{code} — {label}" for member in review["members"]
+                      for code, label in member["wording"].items()})
+    lines = [f"Комиссия рассмотрела материал «{form.title}».", *clauses]
+    external = db.execute(text("""
+        SELECT note FROM external_review_events WHERE form_id=:fid AND submission_version=:version
+        AND stage='result' ORDER BY id DESC LIMIT 1
+    """), dict(fid=form.id, version=review["submission_version"])).scalar()
+    if external:
+        lines.append("Результат внешней экспертизы — " + external)
+    lines.append("Единое решение комиссии — " + review["result"] + ".")
+    return {"text": "\n".join(lines)}
+
+
 @router.post("/secretary/forms/{fid}/registration")
 def register(fid: int, data: Registration, db: Session = Depends(get_db),
              user: User = Depends(require_role("IECC_secretary"))):
@@ -109,7 +149,7 @@ def register(fid: int, data: Registration, db: Session = Depends(get_db),
     if (form.status != FormStatus.AWAITING_APPROVEMENT or not draft or draft.status != "draft"
             or draft.version != data.version or not (draft.content or "").strip()):
         raise HTTPException(409, "Откройте последнюю версию черновика")
-    document = dict(commission(db, fid), title=form.title, content=draft.content)
+    document = dict(commission(db, fid), title=form.title, content=draft.content, format_version=2)
     inserted = db.execute(text("""
         INSERT INTO registered_conclusions(form_id, version, number, registered_on, registered_by, document)
         VALUES (:fid,:v,:number,:day,:uid,CAST(:body AS jsonb)) ON CONFLICT DO NOTHING RETURNING version
@@ -132,7 +172,7 @@ def previous_opinions(db: Session, form_id: int, actor_id: int | None = None):
     rows = db.execute(text("""
         SELECT a.submission_version, o.version, o.recorded_at, o.opinion
         FROM form_assignments a JOIN opinion_records o ON o.assignment_id=a.id AND o.form_id=a.form_id
-        WHERE a.form_id=:fid AND a.status='replaced' AND o.confirmed
+        WHERE a.form_id=:fid AND a.status IN ('replaced', 'cancelled') AND o.confirmed
         AND (CAST(:actor AS bigint) IS NULL OR o.actor_id=:actor)
         ORDER BY a.submission_version DESC, a.id
     """), dict(fid=form_id, actor=actor_id)).mappings()
@@ -230,7 +270,10 @@ def approved_copy(db, form):
              "Решение комиссии: " + doc["result"]]
     clauses = sorted({f"{code} — {label}" for member in doc["members"]
                       for code, label in member["wording"].items()})
-    lines.extend([*clauses, doc["content"], "Подтвердили в системе:"])
+    # Keep every agreed clause in the signed copy even if the secretary edited
+    # the generated draft, without printing intact clauses twice.
+    written = set(doc["content"].splitlines()) if doc.get("format_version") == 2 else set()
+    lines.extend([*(line for line in clauses if line not in written), doc["content"], "Подтвердили в системе:"])
     for mark in edition["marks"]:
         action = "Утверждение" if mark["action"] == "approve" else "Согласие"
         lines.append(f"{action} · {mark['actor_name']} · {mark['recorded_at'].isoformat()}")
@@ -240,16 +283,90 @@ def approved_copy(db, form):
                 created_at=edition["registered_at"])
 
 
-@router.get("/forms/{fid}/conclusion/{version}/{fmt}")
-def download(fid: int, version: int, fmt: Literal["pdf", "docx"], db: Session = Depends(get_db),
-             user: User = Depends(require_role("author"))):
+@router.get("/secretary/registry")
+def registry(db: Session = Depends(get_db), user: User = Depends(require_role("IECC_secretary"))):
+    # The approval mark identifies the final edition. An author's withdrawal
+    # also uses the archived status, but never creates a registry entry.
+    rows = db.execute(text("""
+        SELECT c.form_id, c.version, c.number, c.registered_on, c.document->>'title' AS title,
+               c.document->>'result' AS result, u.full_name AS author, f.status,
+               a.actor_name AS chair, a.recorded_at AS approved_at,
+               (SELECT array_agg(v.actor_name ORDER BY v.recorded_at, v.actor_id)
+                FROM conclusion_confirmations v WHERE v.form_id=c.form_id
+                AND v.version=c.version AND v.action='agree') AS signatures,
+               d.action AS delivery, d.created_at AS delivery_at, ar.created_at AS archived_at,
+               ar.created_at + interval '3 years' AS retain_until
+        FROM registered_conclusions c
+        JOIN forms f ON f.id=c.form_id
+        JOIN users u ON u.id=f.author_id
+        JOIN conclusion_confirmations a ON a.form_id=c.form_id AND a.version=c.version AND a.action='approve'
+        LEFT JOIN LATERAL (
+            SELECT action, created_at FROM form_events WHERE form_id=c.form_id
+            AND action IN ('conclusion_scan','conclusion_manual','conclusion_failed')
+            ORDER BY id DESC LIMIT 1
+        ) d ON true
+        LEFT JOIN form_events ar ON ar.form_id=c.form_id AND ar.action='conclusion_archive'
+        WHERE f.status IN ('approved','archived') AND f.deleted_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM form_events WHERE form_id=f.id AND action='withdrawn')
+        ORDER BY a.recorded_at DESC, c.form_id DESC
+    """)).mappings()
+    return [dict(row) for row in rows]
+
+
+@router.post("/secretary/forms/{fid}/registry")
+def record_registry_action(fid: int, data: RegistryAction, db: Session = Depends(get_db),
+                           user: User = Depends(require_role("IECC_secretary"))):
+    form = secretary_visible_forms(db.query(Form)).filter_by(id=fid, deleted_at=None).with_for_update(of=Form).first()
+    if not form:
+        raise HTTPException(404, "Заявка не найдена")
+    copy = approved_copy(db, form)
+    if not copy or data.version != copy["version"]:
+        raise HTTPException(409, "Выберите утверждённую версию заключения")
+    action, label = REGISTRY_ACTIONS[data.action]
+    previous = db.query(FormEvent).filter(
+        FormEvent.form_id == fid,
+        FormEvent.action.in_([code for code, _ in REGISTRY_ACTIONS.values()]),
+    ).order_by(FormEvent.id.desc()).all()
+    if data.action != "archive" and any(
+        entry.action != action and entry.action in ("conclusion_scan", "conclusion_manual") for entry in previous
+    ):
+        raise HTTPException(409, "Выдача этой версии уже подтверждена")
+    if any(entry.action == action for entry in previous):
+        return {"action": action, "status": form.status.value}
+    before = form.status
+    if data.action == "archive":
+        form.status = FormStatus.ARCHIVED
+        form.is_critical = False
+    now = datetime.now(timezone.utc)
+    form.updated_at = now
+    db.add(FormEvent(form_id=fid, actor_id=user.id, action=action, created_at=now,
+                     from_status=before.value, to_status=form.status.value,
+                     comment=f"{label} · ЭЗ v{data.version}"))
+    db.commit()
+    return {"action": action, "status": form.status.value}
+
+
+def render_copy(db, form, version, fmt):
     from fastapi import Response
     from app.conclusion_files import render
 
-    form = db.query(Form).filter_by(id=fid, author_id=user.id).first()
     copy = approved_copy(db, form) if form else None
     if not copy or copy["version"] != version:
         raise HTTPException(404, "Утверждённое заключение не найдено")
     content, mime = render(copy["content"], fmt)
     return Response(content, media_type=mime, headers={"Cache-Control": "no-store",
-                    "Content-Disposition": f'attachment; filename="conclusion-{fid}-v{version}.{fmt}"'})
+                    "Content-Disposition": f'attachment; filename="conclusion-{form.id}-v{version}.{fmt}"'})
+
+
+@router.get("/forms/{fid}/conclusion/{version}/{fmt}")
+def download(fid: int, version: int, fmt: Literal["pdf", "docx"], db: Session = Depends(get_db),
+             user: User = Depends(require_role("author"))):
+    form = db.query(Form).filter_by(id=fid, author_id=user.id, deleted_at=None).first()
+    return render_copy(db, form, version, fmt)
+
+
+@router.get("/secretary/forms/{fid}/conclusion/{version}/{fmt}")
+def secretary_download(fid: int, version: int, fmt: Literal["pdf", "docx"], db: Session = Depends(get_db),
+                       user: User = Depends(require_role("IECC_secretary"))):
+    form = secretary_visible_forms(db.query(Form)).filter_by(id=fid, deleted_at=None).first()
+    return render_copy(db, form, version, fmt)

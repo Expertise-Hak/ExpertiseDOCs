@@ -50,3 +50,18 @@
 @media (max-width: 480px) {
   .account-controls { grid-template-columns: minmax(0, 1fr); }
 }
+
+.admin-dialog { width: min(640px, 94vw); max-height: 90dvh; }
+.admin-dialog fieldset { display: grid; min-width: 0; gap: 14px; padding: 0; border: 0; margin: 0 0 18px; }
+.admin-dialog .admin-directions { max-height: 12rem; overflow: auto; gap: 4px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.admin-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 14px; }
+.admin-dialog :is(input, select, textarea) { min-width: 0; max-width: 100%; }
+.admin-dialog .sec-check { margin-block: 0; }
+.admin-sample { white-space: pre-wrap; overflow-wrap: anywhere; margin-block: 8px; font: inherit; font-size: var(--font-small); }
+.administration .workspace-section td small { display: block; }
+.administration .workspace-section summary { cursor: pointer; color: var(--primary); }
+.administration .workspace-section .request-actions { flex-wrap: wrap; }
+@media (max-width: 480px) {
+  .admin-dialog { padding: 16px; }
+  .administration .workspace-section .request-actions { width: 100%; }
+}

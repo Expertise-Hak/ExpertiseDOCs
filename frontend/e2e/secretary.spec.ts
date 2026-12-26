@@ -178,3 +178,48 @@ for (const flow of ['А', 'Б', 'direct', 'repeat']) {
     expect(assigned).toEqual({ expert_ids: [102, 103, 101], chair_id: 101, event_id: 13 });
   });
 }
+
+test('secretary exports an approved edition and records delivery and archival', async ({ page }) => {
+  const recorded_at = '2026-03-04T10:00:00Z';
+  const history: { action: string; created_at: string }[] = [];
+  const form = { id: 8, author_name: 'Тестовый автор', title: 'Пробный материал', status: 'approved',
+    files: [], coauthors: [], history, submission_id: 10 };
+  const edition = { number: 'ЭЗ-008', version: 3, registered_on: '2026-03-04',
+    document: { title: form.title, content: 'Текст', result: 'Публикация запрещена', chair: 7, quorum: 1,
+      members: [{ user_id: 7, author: 'Эксперт', version: 1, wording: { В: 'Запрет' } }] },
+    marks: ['agree', 'approve'].map(action => ({ action, actor_id: 7, actor_name: 'Эксперт', recorded_at })) };
+  await page.route('**/*', async route => {
+    const path = new URL(route.request().url()).pathname;
+    let json: unknown;
+    if (path === '/login') json = { access_token: 'fixture', refresh_token: 'fixture', token_type: 'bearer' };
+    else if (path === '/me') json = { id: 10, full_name: 'Секретарь', email: 's@example.test', role: 'IECC_secretary' };
+    else if (path === '/secretary/forms') json = [form];
+    else if (path === '/secretary/forms/8') json = { ...form, edition };
+    else if (path === '/secretary/forms/8/returns') json = [];
+    else if (path === '/secretary/registry') json = [{ form_id: 8, title: form.title, author: form.author_name,
+      chair: 'Эксперт', signatures: ['Эксперт'], approved_at: recorded_at, ...edition, result: edition.document.result }];
+    else if (path === '/secretary/forms/8/registry') {
+      const { action, version } = route.request().postDataJSON();
+      expect(version).toBe(3);
+      history.push({ action: 'conclusion_' + action, created_at: recorded_at });
+      if (action === 'archive') form.status = 'archived';
+      json = { action, status: form.status };
+    } else return route.continue();
+    await route.fulfill({ json });
+  });
+  page.on('dialog', dialog => dialog.accept());
+  await page.goto('/');
+  await page.locator('#email').fill('s@example.test');
+  await page.locator('#password').fill('fixture');
+  await page.getByRole('button', { name: 'Войти', exact: true }).click();
+  await page.getByRole('button', { name: /Реестр ЭЗ и архив/ }).click();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: /Экспорт CSV · 1/ }).click();
+  expect((await download).suggestedFilename()).toBe('conclusions.csv');
+  await page.getByRole('button', { name: /ЭЗ №ЭЗ-008/ }).click();
+  await page.getByRole('button', { name: 'Подтвердить личную выдачу' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Оригинал выдан лично' })).toBeVisible();
+  await page.getByRole('button', { name: 'Передать в архив' }).click();
+  await expect(page.getByRole('button', { name: 'Передать в архив' })).toHaveCount(0);
+  expect(history.map(item => item.action)).toEqual(['conclusion_manual', 'conclusion_archive']);
+});

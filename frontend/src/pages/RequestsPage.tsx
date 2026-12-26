@@ -2,6 +2,7 @@ import './authorQueue.css';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { approved, draftOf, editable, typeLabel, workingDays } from '../api/authorRules';
 import { MemoPanel } from './MemoPanel';
+import { ExternalReviewReal } from './ExternalReviewReal';
 import { listMyForms, getForm, getAuthorCard, withdrawForm, createForm, downloadFile } from '../api/forms';
 import { downloadBlob, fileLabels } from '../api/download';
 import { DocumentActions } from './DocumentPreview';
@@ -31,6 +32,10 @@ const historyLabels: Record<string, string> = {
   conclusion_agree: 'Член комиссии подтвердил заключение',
   conclusion_disagree: 'Подтверждение приостановлено из-за несогласия',
   conclusion_approve: 'Председатель утвердил заключение',
+  conclusion_scan: 'Скан передан автору',
+  conclusion_manual: 'Оригинал выдан лично',
+  conclusion_failed: 'Не удалось отправить скан',
+  conclusion_archive: 'Заключение передано в архив',
   submitted: 'Заявка отправлена на проверку',
   resubmitted: 'Заявка повторно отправлена на проверку',
   returned: 'Заявка возвращена на доработку',
@@ -193,8 +198,11 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
   if (selected) {
     const returns = selected.returns ?? [];
     const canEdit = editable(selected);
-    const canWithdraw = selected.status === 'submitted' && (USE_MOCK || selected.available_actions?.includes('withdraw'));
+    const canWithdraw = ['submitted', 'values_check'].includes(selected.status) &&
+      (USE_MOCK || selected.available_actions?.includes('withdraw'));
     const canDownloadConclusion = approved(selected);
+    const delivery = selected.history?.slice().reverse().find(event =>
+      ['conclusion_scan', 'conclusion_manual', 'conclusion_failed'].includes(event.action));
     const deadline = selected.first_disclosure_date || selected.publication_date;
     const afterAcceptance =
       selected.status === 'accepted' ||
@@ -229,6 +237,8 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
 
         </header>
         {error && <div role="alert" className="error">{error}</div>}
+        {!USE_MOCK && selected.status === 'external' && <ExternalReviewReal form={selected} secretary={false}
+          refresh={() => setAttempt(value => value + 1)} />}
         {selected.original_id && <div className="request-card">
           <button className="back-button" onClick={() => onSelect(selected.original_id!)}>Исходная заявка №{selected.original_id}</button>
           <p>Существенные изменения: {selected.changes}</p>
@@ -326,7 +336,8 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
               <p><strong>Решение комиссии</strong> · {selected.conclusion!.approvedCopy.result}</p>
             </>}
             <p className="opinion-text">{selected.conclusion!.content}</p>
-            <p>{selected.delivery ?? 'Скан выдают ответным письмом. Отправка пока не подтверждена.'}</p>
+            <p>{delivery ? historyLabels[delivery.action] + ' · ' + new Date(delivery.created_at).toLocaleString('ru') :
+              selected.delivery ?? 'Скан выдают ответным письмом. Отправка пока не подтверждена.'}</p>
             <p>Оригинал • ЦИСПТ, 2 этаж, зона 5.6, каб. 2.5.</p>
             <p><strong>Версия:</strong> {selected.conclusion!.version}</p>
             <p><strong>Утверждено:</strong> {selected.conclusion!.confirmed_by ?? '—'}</p>
@@ -379,6 +390,7 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
 
   const quickFilters = [
     ['all', 'Все заявки'], ['rejected', 'На доработку'], ['draft', 'Черновики'], ['approved', 'Завершены'],
+    ['archived', 'Архив'],
   ] as const;
   const counts = new Map<string, number>();
   for (const item of forms) counts.set(item.status, (counts.get(item.status) ?? 0) + 1);

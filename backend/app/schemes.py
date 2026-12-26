@@ -140,6 +140,7 @@ class FormEventOut(BaseModel):
 
 
 class FormResponse(BaseModel):
+    external_review: list[dict] = Field(default_factory=list)
     original_id: int | None = None
     changes: str = ""
     conclusion: dict | None = None
@@ -300,6 +301,8 @@ class FieldOption(BaseModel):
 
 
 class SecretaryCard(FormResponse):
+    replacements: list[dict] = Field(default_factory=list)
+    conclusion_proposal: dict | None = None
     repeat_group: dict | None = None
     previous_opinions: list[dict] = Field(default_factory=list)
     review_documents: list[dict] = Field(default_factory=list)
@@ -316,6 +319,13 @@ class SecretaryCard(FormResponse):
     version: int
     certificate: AuthorCertificateResponse | None
     inspections: list[dict]
+
+
+class ChangeMember(BaseModel):
+    event_id: StrictInt = Field(gt=0)
+    outgoing: StrictInt | None = Field(default=None, gt=0)
+    incoming: StrictInt = Field(gt=0)
+    reason: str = Field(min_length=3, max_length=1000)
 
 
 class ChairChange(BaseModel):

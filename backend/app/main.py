@@ -1,5 +1,6 @@
 import asyncio
 import csv
+import re
 from contextlib import asynccontextmanager, suppress
 from io import BytesIO, StringIO
 from datetime import datetime, timezone, timedelta, date
@@ -34,7 +35,7 @@ from app.schemes import (
     ReturnRequest, AssignExperts, CoauthorOut, ReviewSave, ConclusionCreate,
     AuthorCertificateCreate, AuthorCertificateResponse, CertificateSignRequest,
     CertificateCheckRequest, IntakeCheck, SecretaryCard, RouteSelection, ChairChange, StartReview,
-    AdminUserCreate, FieldUpdate, DirectoryCreate, DirectoryUpdate, ReviewOptionUpdate,
+    AdminUserCreate, FieldUpdate, DirectoryCreate, DirectoryUpdate, ReviewOptionUpdate, ChangeMember,
     ExpertCreate, ExpertUpdate, CommissionSettingUpdate, DocumentTemplateCreate, DocumentTemplateUpdate)
 from app.auth import (
     hash_password, verify_password, start_session, session_tokens, read_session_token,
@@ -45,7 +46,7 @@ from app.certificate_service import (
     build_certificate_pdf,
 )
 
-from app import conclusions, material_uploads, review_documents
+from app import conclusions, external_review, material_uploads, review_documents
 from app.material_pdf import validate_pdf
 from app.opinions import lifespan as opinion_lifespan, confirmation_error
 
@@ -338,6 +339,8 @@ def set_field_expert(field_id: int, expert_id: int, data: FieldExpertUpdate,
         expert.fields = [*expert.fields, field_id]
     elif not data.enabled:
         expert.fields = [item for item in expert.fields if item != field_id]
+    record_audit(db, 'expert_field_changed', admin.id, object_type='expert', object_id=expert.id,
+                 details={'field_id': field_id, 'enabled': data.enabled})
     db.commit()
     return dict(id=expert_id, enabled=data.enabled)
 
@@ -537,7 +540,8 @@ def admin_experts(db: Session = Depends(get_db), admin: User = Depends(require_r
                            status=item.status.value, substitute=item.substitute,
                            absence_from=item.absence_from, absence_to=item.absence_to,
                            load=load, active_assignments=load, warning=warning,
-                           user_status=item.user.status.value))
+                           user_status=item.user.status.value,
+                           user_role=item.user.role.code if item.user.role else None))
     return result
 
 
@@ -547,15 +551,19 @@ def validate_expert_fields(db: Session, field_ids: list[int]):
         raise HTTPException(422, 'Одно или несколько направлений не найдены или неактивны')
 
 
+def expert_available(expert: Expert) -> bool:
+    today = date.today()
+    return expert.status == ExpertStatus.AVAILABLE and not (
+        expert.absence_from and expert.absence_from <= today
+        and (expert.absence_to is None or today <= expert.absence_to))
+
+
 def validate_substitute(db: Session, expert_id: int, substitute_id: int | None):
     if substitute_id is None:
         return
     substitute = db.query(Expert).join(Expert.user).filter(Expert.id == substitute_id).with_for_update(read=True).first()
-    today = date.today()
-    unavailable_today = bool(substitute and substitute.absence_from and substitute.absence_from <= today
-                             and (substitute.absence_to is None or today <= substitute.absence_to))
-    if (not substitute or substitute.id == expert_id or substitute.status != ExpertStatus.AVAILABLE
-            or unavailable_today or substitute.user.status != UserStatus.ACTIVE
+    if (not substitute or substitute.id == expert_id or not expert_available(substitute)
+            or substitute.user.status != UserStatus.ACTIVE
             or not substitute.user.role or substitute.user.role.code != 'expert'):
         raise HTTPException(422, 'Замещающий должен быть другим действующим и доступным экспертом')
     if substitute.substitute == expert_id:
@@ -634,6 +642,7 @@ def update_expert(expert_id: int, data: ExpertUpdate, request: Request,
     if active_assignments and (new_status != ExpertStatus.AVAILABLE or absence_active) and not new_substitute:
         raise HTTPException(409, f'У эксперта {active_assignments} активных заявок. Назначьте замещающего')
     before = {key: getattr(expert, key) for key in changes}
+    before['status'] = expert.status.value
     for key, value in changes.items():
         setattr(expert, key, value)
     expert.status = new_status
@@ -647,7 +656,7 @@ def update_expert(expert_id: int, data: ExpertUpdate, request: Request,
     if expert.absence_from and expert.absence_to and expert.absence_from > expert.absence_to:
         raise HTTPException(422, 'Дата начала отсутствия должна быть не позже даты окончания')
     record_audit(db, 'expert_updated', admin.id, object_type='expert', object_id=expert.id,
-                 request=request, details={'before': before, 'after': {key: getattr(expert, key) for key in changes},
+                 request=request, details={'before': before, 'after': {key: getattr(expert, key) for key in before},
                                            'status': expert.status.value})
     db.commit()
     db.refresh(expert)
@@ -659,8 +668,11 @@ def update_expert(expert_id: int, data: ExpertUpdate, request: Request,
 
 @app.get('/admin/commission-settings', tags=['Admin'])
 def admin_commission_settings(db: Session = Depends(get_db), admin: User = Depends(require_role('admin'))):
-    return [dict(route=item.route, minimum=item.minimum, quorum=item.quorum)
-            for item in db.query(CommissionSetting).order_by(CommissionSetting.route).all()]
+    settings = []
+    for route in ("А", "Б"):
+        minimum, quorum = commission_limits(route, db)
+        settings.append(dict(route=route, minimum=minimum, quorum=quorum))
+    return settings
 
 
 @app.patch('/admin/commission-settings/{route}', tags=['Admin'])
@@ -672,13 +684,31 @@ def update_commission_settings(route: str, data: CommissionSettingUpdate, reques
     setting = db.query(CommissionSetting).filter_by(route=route).with_for_update().first()
     if not setting:
         raise HTTPException(404, 'Настройки маршрута не найдены')
-    before = dict(minimum=setting.minimum, quorum=setting.quorum)
+    old_minimum, old_quorum = commission_limits(route, db)
+    before = dict(minimum=old_minimum, quorum=old_quorum)
+    setting.configured = True
     setting.minimum = data.minimum
     setting.quorum = data.quorum
     record_audit(db, 'commission_settings_updated', admin.id, object_type='commission_route', object_id=route,
                  request=request, details={'before': before, 'after': {'minimum': data.minimum, 'quorum': data.quorum}})
     db.commit()
     return dict(route=route, minimum=setting.minimum, quorum=setting.quorum)
+
+
+def validate_template_content(code: str, content: str):
+    variables = {
+        'author_certificate': {'material_type', 'title', 'russian_title_line', 'authors',
+                               'print_sheets', 'language', 'publication_place', 'first_disclosure_line',
+                               'publication_date_line', 'signature_block'},
+        'final_conclusion': {'document'},
+    }
+    pattern = r'{{([a-z_]+)}}'
+    tokens = set(re.findall(pattern, content))
+    rest = re.sub(pattern, '', content)
+    if '{{' in rest or '}}' in rest or tokens - variables.get(code, set()):
+        raise HTTPException(422, 'Недопустимая переменная шаблона')
+    if code == 'final_conclusion' and '{{document}}' not in content:
+        raise HTTPException(422, 'Включите в шаблон {{document}}')
 
 
 @app.get('/admin/templates', tags=['Admin'])
@@ -716,6 +746,7 @@ def update_template(template_id: int, data: DocumentTemplateUpdate, request: Req
         raise HTTPException(404, 'Активная версия шаблона не найдена')
     validate_template_content(current.code, data.content)
     current.is_active = False
+    db.flush()
     item = DocumentTemplate(code=current.code, name=data.name, content=data.content,
                             version=current.version + 1, is_active=True, created_by=admin.id)
     db.add(item)
@@ -749,7 +780,6 @@ def preview_template(template_id: int, db: Session = Depends(get_db),
     preview = item.content
     for key, value in values.items():
         preview = preview.replace('{{' + key + '}}', value)
-    import re
     preview = re.sub(r'{{\s*[a-zA-Z0-9_]+\s*}}', '[неизвестная переменная]', preview)
     return dict(id=item.id, code=item.code, version=item.version, preview=preview, sample_data='вымышленные данные')
 
@@ -914,6 +944,11 @@ def export_admin_audit(format: Literal['csv', 'xlsx'] = Query(default='csv'),
         object_type=object_type, object_id=object_id, limit=None)]
     columns = ('id', 'created_at', 'actor_id', 'actor_name', 'actor_email', 'action',
                'object_type', 'object_id', 'ip_address', 'details')
+    for row in rows:
+        for key in columns:
+            value = row.get(key)
+            if isinstance(value, str) and value.lstrip().startswith(('=', '+', '-', '@')):
+                row[key] = "'" + value
     if format == 'csv':
         output = StringIO()
         writer = csv.writer(output)
@@ -971,7 +1006,7 @@ def available_form_actions(form: Form) -> list[str]:
         if form.status == FormStatus.REJECTED:
             actions.append("view_return_reason")
         return actions
-    if form.status == FormStatus.SUBMITTED:
+    if form.status in (FormStatus.SUBMITTED, FormStatus.VALUES_CHECK):
         return ["view", "withdraw"]
     if form.status == FormStatus.APPROVED:
         return ["view", "upload_theses"]
@@ -1414,6 +1449,7 @@ def get_my_form(form_id: int, db: Session = Depends(get_db), user: User = Depend
         raise HTTPException(404, "Заявка не найдена")
     card = serialize_form(db, form, author_details=True)
     card["conclusion"] = conclusions.approved_copy(db, form)
+    card["external_review"] = external_review.latest_events(db, form.id)
     card["versions"] = [dict(row) for row in db.execute(text("""
         SELECT version, submitted_at, certificate_version, data, files
         FROM form_submissions WHERE form_id = :fid ORDER BY version
@@ -1429,12 +1465,13 @@ def withdraw_form(form_id: int, data: FormWithdrawal, db: Session = Depends(get_
     form = db.query(Form).filter_by(id=form_id, author_id=user.id, deleted_at=None).with_for_update(of=Form).first()
     if not form:
         raise HTTPException(404, "Заявка не найдена")
-    if form.status != FormStatus.SUBMITTED or data.revision != latest_event_id(db, form_id):
+    if form.status not in (FormStatus.SUBMITTED, FormStatus.VALUES_CHECK) or data.revision != latest_event_id(db, form_id):
         raise HTTPException(409, "Состояние заявки изменилось. Обновите карточку перед отзывом")
+    old_status = form.status
     form.status = FormStatus.ARCHIVED
     form.updated_at = datetime.now(timezone.utc)
     db.add(FormEvent(form_id=form.id, actor_id=user.id, action="withdrawn",
-                     from_status=FormStatus.SUBMITTED.value, to_status="withdrawn"))
+                     from_status=old_status.value, to_status="withdrawn"))
     material_uploads.remove_form_materials(db, form)
     db.commit()
     return get_my_form(form_id, db, user)
@@ -1922,7 +1959,7 @@ def secretary_forms(status_filter: FormStatus | None = Query(default=None, alias
     for item in candidates:
         target_date = item.first_disclosure_date or item.publication_date
         days_left = working_days_between(today, target_date) if target_date else 0
-        critical = days_left <= 15
+        critical = item.status not in (FormStatus.APPROVED, FormStatus.ARCHIVED) and days_left <= 15
         if item.is_critical != critical:
             item.is_critical = critical
             if critical and item.critical_since is None:
@@ -2013,12 +2050,15 @@ def secretary_form_detail(form_id: int, db: Session = Depends(get_db), user: Use
     selection = commission_selection(db, form)
     confirmed = selection and form.status == FormStatus.ACCEPTED and route == selection["route"]
     return dict(serialize_form(db, form, author_details=True), version=len(submissions),
+                replacements=replacement_options(db, form) if form.status == FormStatus.UNDER_REVIEW else [],
                 repeat_group=repeat_group(db, form, selection),
                 previous_opinions=conclusions.previous_opinions(db, form.id),
                 review_documents=[dict(id=str(row.object_id), filename=row.filename, expert=row.expert)
                                   for row in review_documents.confirmed_documents(db, form.id)]
                                   if form.status == FormStatus.AWAITING_APPROVEMENT else [],
                 edition=conclusions.current_edition(db, form.id),
+                conclusion_proposal=conclusions.proposal(db, form),
+                external_review=external_review.latest_events(db, form.id),
                 opinions=[dict(row) for row in opinions],
                 conclusion_drafts=[dict(version=d.version, content=d.content) for d in drafts],
                 selection=selection if confirmed else None,
@@ -2119,7 +2159,8 @@ def return_form(form_id: int, data: ReturnRequest, request: Request, db: Session
     db.flush()
     if old_status == FormStatus.AWAITING_APPROVEMENT:
         version = submission_version(db, form_id)
-        assignments = db.query(FormAssignment).filter_by(form_id=form.id, submission_version=version)
+        assignments = db.query(FormAssignment).filter_by(form_id=form.id, submission_version=version).filter(
+            FormAssignment.status.in_((AssignmentStatus.ACTIVE, AssignmentStatus.COMPLETED)))
         if not assignments.first() or assignments.filter(FormAssignment.status != AssignmentStatus.COMPLETED).first():
             raise HTTPException(409, "Текущая экспертиза не завершена")
         if data.share_documents:
@@ -2140,7 +2181,12 @@ def return_form(form_id: int, data: ReturnRequest, request: Request, db: Session
     return serialize_form(db, form)
 
 
-def commission_limits(route: str) -> tuple[int, int]:
+def commission_limits(route: str, db: Session | None = None) -> tuple[int, int]:
+    # Respect deployment defaults until an administrator explicitly sets this route.
+    if db is not None:
+        setting = db.query(CommissionSetting).filter_by(route=route).with_for_update(read=True).first()
+        if setting and setting.configured:
+            return setting.minimum, setting.quorum
     prefix = {"А": "COMMISSION_A", "Б": "COMMISSION_B"}[route]
     try:
         minimum = int(os.getenv(prefix + "_MINIMUM", "3"))
@@ -2223,12 +2269,12 @@ def assigned_group(db: Session, form_id: int):
     return [dict(row) for row in rows]
 
 
-def commission_selection(db: Session, form: Form):
-    if (form.status not in (FormStatus.SUBMITTED, FormStatus.VALUES_CHECK, FormStatus.ACCEPTED)
+def commission_selection(db: Session, form: Form, *, changing=False):
+    if ((not changing and form.status not in (FormStatus.SUBMITTED, FormStatus.VALUES_CHECK, FormStatus.ACCEPTED))
             or not form.field or not form.field.is_active):
         return None
     route = ROUTE_EVENTS[route_event(form.field)]
-    minimum, quorum = commission_limits(route)
+    minimum, quorum = commission_limits(route, db)
     excluded = conflict_names(db, form)
     chairs = set(db.execute(text("""
         SELECT user_id FROM (
@@ -2239,16 +2285,61 @@ def commission_selection(db: Session, form: Form):
     rows = (db.query(Expert).join(Expert.user).join(User.role).options(joinedload(Expert.user))
             .filter(Expert.fields.any(form.field_id), User.status == UserStatus.ACTIVE, Role.code == "expert")
             .order_by(Expert.load, Expert.id).all())
-    substitutes = {e.substitute for e in rows if e.status in (ExpertStatus.VACATION, ExpertStatus.BUSINESS_TRIP)}
+    substitutes = {e.substitute for e in rows if not expert_available(e)}
     loads = dict(db.query(FormAssignment.expert_id, func.count(FormAssignment.id)).filter(
         FormAssignment.status == AssignmentStatus.ACTIVE,
         FormAssignment.expert_id.in_([e.id for e in rows])
     ).group_by(FormAssignment.expert_id).all())
     candidates = [dict(id=e.id, name=e.user.full_name, chair=e.user_id in chairs,
                        substitute=e.id in substitutes, load=loads.get(e.id, 0))
-                  for e in rows if e.status == ExpertStatus.AVAILABLE and not conflicted(e, form.author_id, excluded)]
+                  for e in rows if expert_available(e) and not conflicted(e, form.author_id, excluded)]
     candidates.sort(key=lambda e: (not e["substitute"], e["load"]))
     return dict(route=route, minimum=minimum, quorum=quorum, candidates=candidates)
+
+
+def replacement_options(db, form):
+    selection = commission_selection(db, form, changing=True)
+    current = {row["id"] for row in assigned_group(db, form.id)}
+    return [row for row in selection["candidates"] if row["id"] not in current] if selection else []
+
+
+@app.post('/secretary/forms/{form_id}/members', tags=['Secretary'])
+def change_member(form_id: int, data: ChangeMember, db: Session = Depends(get_db),
+                  user: User = Depends(require_role('IECC_secretary'))):
+    form = conclusions.lock_form(db, form_id)
+    if form.status != FormStatus.UNDER_REVIEW or latest_event_id(db, form_id) != data.event_id:
+        raise HTTPException(409, "Состав комиссии изменился. Обновите заявку")
+    if len(data.reason.strip()) < 3:
+        raise HTTPException(422, "Укажите основание изменения состава")
+    version = submission_version(db, form_id)
+    members = assigned_group(db, form_id)
+    if not members:
+        raise HTTPException(409, "Не подтверждён состав комиссии")
+    incoming = db.query(Expert).filter_by(id=data.incoming).with_for_update().first()
+    if not incoming:
+        raise HTTPException(404, "Эксперт не найден")
+    db.query(User).filter_by(id=incoming.user_id).with_for_update(read=True).one()
+    if not any(row["id"] == incoming.id for row in replacement_options(db, form)):
+        raise HTTPException(409, "Эксперт недоступен, уже назначен или имеет конфликт интересов")
+    if data.outgoing is not None:
+        outgoing = next((row for row in members if row["id"] == data.outgoing), None)
+        if not outgoing or outgoing["chair"] or outgoing["completed"]:
+            raise HTTPException(409, "Можно заменить только участника без подписанного мнения, кроме председателя")
+        previous = db.query(FormAssignment).filter_by(form_id=form_id, submission_version=version,
+            expert_id=data.outgoing, status=AssignmentStatus.ACTIVE).with_for_update().one()
+        previous.status = AssignmentStatus.CANCELLED
+    db.add(FormAssignment(form_id=form_id, submission_version=version, expert_id=incoming.id, assigned_by=user.id))
+    form.updated_at = datetime.now(timezone.utc)
+    record_form_event(db, form, user.id, 'commission_changed', form.status, form.status)
+    record_audit(db, 'commission_members_updated', user.id, object_type='form', object_id=form.id,
+                 details=dict(version=version, outgoing=data.outgoing, incoming=data.incoming))
+    db.flush()
+    db.execute(text("""INSERT INTO commission_changes(form_id, submission_version, actor_id, outgoing, incoming, reason)
+                       VALUES (:fid,:v,:actor,:outgoing,:incoming,:reason)"""),
+               dict(fid=form_id, v=version, actor=user.id, outgoing=data.outgoing, incoming=data.incoming,
+                    reason=data.reason.strip()))
+    db.commit()
+    return {"form_id": form_id}
 
 
 @app.post('/secretary/forms/{form_id}/start', response_model=SecretaryCard, tags=['Secretary'])
@@ -2318,7 +2409,7 @@ def assign_experts(form_id: int, data: AssignExperts, db: Session = Depends(get_
     # Keep account status and role stable until the assignments commit.
     db.query(User).filter(User.id.in_([item.user_id for item in experts])).order_by(
         User.id).with_for_update(read=True, of=User).populate_existing().all()
-    if any(item.status != ExpertStatus.AVAILABLE or item.user is None
+    if any(not expert_available(item) or item.user is None
            or item.user.status != UserStatus.ACTIVE or item.user.role is None
            or item.user.role.code != "expert" for item in experts):
         raise HTTPException(409, "Назначать можно только доступных экспертов с активной учётной записью")
@@ -2328,7 +2419,7 @@ def assign_experts(form_id: int, data: AssignExperts, db: Session = Depends(get_
         raise HTTPException(409, "Нельзя назначить автора, соавтора или редактора")
 
     route = ROUTE_EVENTS[route_event(field)]
-    minimum, quorum = commission_limits(route)
+    minimum, quorum = commission_limits(route, db)
     if len(experts) < minimum:
         raise HTTPException(409, f"Для маршрута {route} требуется минимум {minimum} экспертов")
     if latest_event_id(db, form_id) != data.event_id:
@@ -2527,6 +2618,7 @@ def form_returns(form_id: int, db: Session = Depends(get_db), user: User = Depen
 
 
 app.include_router(conclusions.router)
+app.include_router(external_review.router)
 app.include_router(upload_router)
 app.include_router(s3_files_router)
 app.include_router(review_documents.router)

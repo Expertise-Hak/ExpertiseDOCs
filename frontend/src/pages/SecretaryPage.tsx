@@ -1,5 +1,6 @@
 import { clearFilters, filterRegistry, RegistryFilters } from './RegistryFilters';
 import { EditionPanel } from './EditionPanel';
+import { ConclusionRegistry, IssueConclusion } from './ConclusionRegistry';
 import { PreviousOpinions } from './PreviousOpinions';
 import { decisions } from '../api/expertRules';
 import { useEffect, useRef, useState } from 'react';
@@ -16,6 +17,7 @@ import type { Form } from '../types';
 import { DashboardPage } from './DashboardPage';
 import { Status, Deadline, RecordInfo } from './RequestInfo';
 import { MemoPanel } from './MemoPanel';
+import { ExternalReviewReal } from './ExternalReviewReal';
 import { Assignment, ConclusionDraft, ExternalReview, Inspection, Issue, ReturnAfterReview, Review, RouteSelection } from './SecretaryActions';
 import './secretaryWorkspace.css';
 
@@ -29,6 +31,7 @@ function nextStep(f: Form) {
   if (f.status === 'submitted' || f.status === 'values_check') return 'Проверьте комплект и примите заявку или верните её автору. Группу можно подобрать сразу. Доступ откроется после назначения.';
   if (f.status === 'accepted') return 'Выберите экспертов и председателя группы.';
   if (f.status === 'under_review') return 'Комиссия работает с материалом. Следите за мнениями и сроком.';
+  if (f.status === 'external') return 'Согласуйте служебную записку и зафиксируйте ответ внешней экспертизы.';
   if (f.status === 'awaiting_approvement') return f.edition || f.office?.registration
     ? 'ЭЗ зарегистрировано. Дождитесь согласия комиссии и утверждения председателем.'
     : 'Проверьте мнения. Верните материал автору с замечаниями или подготовьте и зарегистрируйте ЭЗ.';
@@ -122,8 +125,11 @@ export function SecretaryPage() {
     { key: '', name: 'Все заявки', states: [] },
     { key: 'team', name: 'Назначить группу', states: ['submitted', 'values_check', 'accepted'] },
     { key: 'review', name: 'На экспертизе', states: ['under_review'] },
+    { key: 'external', name: 'Дополнительная экспертиза', states: ['external'] },
     { key: 'result', name: 'Заключения', states: ['awaiting_approvement', 'approved', 'archived'] },
+    { key: 'registry', name: 'Реестр ЭЗ и архив', states: ['approved', 'archived'] },
   ];
+  const registryList = !USE_MOCK && phase === 'registry' && !selected;
   const [critical, setCritical] = useState(false);
   const assigning = !USE_MOCK && selected?.status === 'accepted';
   const intake = !USE_MOCK && selected && ['submitted','values_check'].includes(selected.status);
@@ -200,10 +206,10 @@ export function SecretaryPage() {
           {!selected && registry && USE_MOCK && <button className="save-draft-button" disabled={busy || !rows.length}
             onClick={() => perform(async () => downloadBlob(await secretaryApi.exportRegistry(), 'conclusions.csv'))}>Экспорт CSV</button>}
           {selected && <button className="back-button" disabled={busy} onClick={() => load()}>← К реестру</button>}
-          <button className="save-draft-button" disabled={busy} onClick={() => load(selected?.id)}>Обновить</button>
+          {!registryList && <button className="save-draft-button" disabled={busy} onClick={() => load(selected?.id)}>Обновить</button>}
         </div>
       </div>
-      {!selected && <div className="registry-tools">
+      {!selected && !registryList && <div className="registry-tools">
         {!USE_MOCK && <RegistryFilters rows={stageRows} filters={filters} change={setFilters} registry={false} />}
         <div className="registry-summary">
           {!USE_MOCK && <>
@@ -218,7 +224,7 @@ export function SecretaryPage() {
       {notice && <p role="status" className="sec-notice">{notice}</p>}
       {error && <div role="alert" className="error">{error} <button className="back-button" onClick={() => load(retry)}>Обновить данные</button></div>}
       <fieldset disabled={busy}>
-        {!selected ? <>
+        {registryList ? <ConclusionRegistry open={load} /> : !selected ? <>
           {!busy && !error && !rows.length && <p className="empty-state">{registry ? 'Утверждённых ЭЗ пока нет' :
             forms.length ? 'По выбранным условиям заявок нет. Сбросьте отбор или измените запрос.' : 'Новых заявок пока нет'}</p>}
           <div className="requests-list">{rows.map(f => <button key={f.id} className="request-row" onClick={() => load(f.id)}>
@@ -288,6 +294,9 @@ export function SecretaryPage() {
               {opinion.missing && <p>Недостающие сведения: {opinion.missing}</p>}
             </details>)}
           </section>}
+          {!USE_MOCK && selected.status === 'external' && <ExternalReviewReal form={selected} secretary refresh={() => load(selected.id)} />}
+          {!USE_MOCK && ['approved','archived'].includes(selected.status) &&
+            <IssueConclusion form={selected} reload={() => load(selected.id)} />}
           {selected.edition && <EditionPanel edition={selected.edition} />}
           {!USE_MOCK && !selected.edition && selected.status === 'awaiting_approvement' && <>
             <ConclusionDraft key={selected.id} form={selected} reload={() => load(selected.id)} />

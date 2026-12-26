@@ -40,6 +40,7 @@ class FormStatus(enum.StrEnum):
     VALUES_CHECK = "values_check"
     ACCEPTED = "accepted"
     UNDER_REVIEW = "under_review"
+    EXTERNAL = "external"
     AWAITING_APPROVEMENT = "awaiting_approvement"
     APPROVED = "approved"
     REJECTED = "rejected"
@@ -355,6 +356,7 @@ class AuthorDetails(Base):
 
 class CommissionSetting(Base):
     __tablename__ = "commission_settings"
+    configured = Column(Boolean, nullable=False, server_default="false")
     route = Column(String(1), primary_key=True)
     minimum = Column(Integer, nullable=False)
     quorum = Column(Integer, nullable=False)

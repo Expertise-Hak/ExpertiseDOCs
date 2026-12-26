@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import quote
 from uuid import UUID, uuid4
@@ -16,8 +17,9 @@ from app.dependencies.permissions import get_expert_assignment, get_owned_form, 
 from app.file_storage import FileStorage, get_file_storage
 from app.material_uploads import stream_material
 from app.material_pdf import material_pdf_path, validate_pdf
+from app.review_hints import LocalModel, analyze
 from app.tables import AssignmentStatus, FileType, Form, FormStatus, StoredFile, User
-from app.upload_limits import UploadLimitRoute, max_upload_size_mib, validate_file_size
+from app.upload_limits import MIB, UploadLimitRoute, max_upload_size_mib, validate_file_size
 
 
 logger = logging.getLogger(__name__)
@@ -157,6 +159,43 @@ def preview(assignment_id: int, file_id: int, version: int | None = None,
         return stream_pdf(review_storage(), row)
 
     return serve_material_pdf(source)
+
+
+@router.get(PATH + "/hints", summary="Подсказки по фрагментам PDF для эксперта")
+def hints(assignment_id: int, file_id: int, response: Response,
+          db: Session = Depends(get_db), user: User = Depends(expert)):
+    source = own_material(db, user, assignment_id, file_id)
+    rows = versions(db, assignment_id, file_id)
+    if rows:
+        obj = review_storage().get(rows[0]["owner_id"], rows[0]["object_id"])
+        body = obj["Body"]
+        try:
+            content = body.read(max_upload_size_mib() * MIB + 1)
+        finally:
+            body.close()
+    elif source.pdf_object_id is not None:
+        from app.material_uploads import material_storage
+        obj = material_storage().get(source.uploaded_by, source.pdf_object_id)
+        body = obj["Body"]
+        try:
+            content = body.read(max_upload_size_mib() * MIB + 1)
+        finally:
+            body.close()
+    else:
+        path = material_pdf_path(Path(source.storage_path or ""))
+        content = path.read_bytes()
+    validate_file_size(len(content), max_upload_size_mib())
+    validate_pdf(BytesIO(content))
+    model_name = os.getenv("REVIEW_HINTS_MODEL", "").strip()
+    try:
+        result = analyze(BytesIO(content), LocalModel(model_name) if model_name else None)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("Could not analyze PDF review hints", exc_info=True)
+        raise HTTPException(422, "Не удалось прочитать текст PDF для подсказок") from exc
+    response.headers["Cache-Control"] = "no-store"
+    return {**result, "notice": "Подсказки требуют проверки экспертом и не влияют на решение комиссии."}
 
 
 def serve_material_pdf(source: StoredFile):

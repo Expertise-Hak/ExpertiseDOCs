@@ -19,7 +19,8 @@ export interface ActionProps {
 
 export function ConclusionDraft({ form, reload }: { form: Form; reload: () => void }) {
   const id = form.id;
-  const [text, setText] = useState(form.conclusion_drafts?.[0]?.content ?? '');
+  const proposal = form.conclusion_proposal;
+  const [text, setText] = useState(form.conclusion_drafts?.[0]?.content ?? proposal?.text ?? '');
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState<number | undefined>(form.conclusion_drafts?.[0]?.version);
   const [number, setNumber] = useState('');
@@ -52,12 +53,19 @@ export function ConclusionDraft({ form, reload }: { form: Form; reload: () => vo
   }
   return <section className="request-card">
     <h2>Черновик заключения</h2>
-    <p className="hint-text">Сохранение создаёт новую версию. Черновик не является утверждённым заключением.</p>
+    {proposal?.issue && <p className="critical" role="alert">{proposal.issue}</p>}
+    <p className="hint-text">Проверьте текст перед сохранением. Каждое сохранение создаёт новую версию.</p>
+    {proposal?.text && (proposal.text === text ? <p className="sec-notice">Текст сформирован по согласованным мнениям комиссии.</p> :
+      <button type="button" className="back-button" disabled={busy} onClick={() => {
+        if (text.trim() && !confirm('Заменить текущий текст формулировками из мнений комиссии?')) return;
+        setText(proposal.text!);
+        setVersion(undefined);
+      }}>Сформировать по мнениям комиссии</button>)}
     {form.conclusion_drafts?.map(d => <details key={d.version}>
       <summary>Черновик №{d.version}</summary><p style={{whiteSpace:'pre-wrap'}}>{d.content}</p>
     </details>)}
     <label className="form-row">Текст заключения *
-      <textarea required value={text} disabled={busy} onChange={e => { setText(e.target.value); setVersion(undefined); }} />
+      <textarea required rows={8} maxLength={20000} value={text} disabled={busy} onChange={e => { setText(e.target.value); setVersion(undefined); }} />
     </label>
     <button className="save-draft-button" disabled={busy || !text.trim() || version !== undefined} onClick={save}>
       {busy ? 'Сохранение…' : 'Создать черновик'}</button>
@@ -69,7 +77,7 @@ export function ConclusionDraft({ form, reload }: { form: Form; reload: () => vo
       <label className="form-row">Дата регистрации
         <input type="date" value={day} disabled={busy} onChange={e => setDay(e.target.value)} />
       </label>
-      <button className="new-request-button" disabled={busy || !number.trim() || !day} onClick={register}>
+      <button className="new-request-button" disabled={busy || !!proposal?.issue || !number.trim() || !day} onClick={register}>
         Подтвердить комплект и зарегистрировать ЭЗ
       </button>
     </>}
