@@ -1,3 +1,4 @@
+import { clearFilters, filterRegistry, RegistryFilters } from './RegistryFilters';
 import { EditionPanel } from './EditionPanel';
 import { decisions } from '../api/expertRules';
 import { useEffect, useRef, useState } from 'react';
@@ -113,8 +114,7 @@ export function SecretaryPage() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [retry, setRetry] = useState<number>();
-  const [search, setSearch] = useState('');
-  const [status, setStatus] = useState('');
+  const [filters, setFilters] = useState(clearFilters);
   const [phase, setPhase] = useState('');
   const stages = [
     { key: '', name: 'Все заявки', states: [] },
@@ -126,9 +126,16 @@ export function SecretaryPage() {
   const assigning = !USE_MOCK && selected?.status === 'accepted';
   const intake = !USE_MOCK && selected && ['submitted','values_check'].includes(selected.status);
   const prompt = selected && !assigning ? nextStep(selected) : '';
-  const rows = registry ? forms.filter(registered) : USE_MOCK ? forms : forms.filter(f =>
-    (!phase || stages.find(stage => stage.key === phase)?.states.includes(f.status)) && (!status || f.status === status) && (!critical || f.is_critical) &&
-    [f.id, f.title, f.author_name, f.publication_place].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
+  const stageRows = forms.filter(f => !phase || stages.find(stage => stage.key === phase)?.states.includes(f.status));
+  const rows = registry ? forms.filter(registered) : USE_MOCK ? forms :
+    filterRegistry(stageRows, filters).filter(f => !critical || f.is_critical);
+
+  function switchStage(key: string) {
+    setPhase(key);
+    setFilters(clearFilters);
+    setCritical(false);
+    if (selected) load();
+  }
 
   const pending = useRef(false);
   async function perform(task: () => Promise<void>) {
@@ -156,6 +163,7 @@ export function SecretaryPage() {
 
   function updated(form: Form) {
     setSelected(form);
+    if (!USE_MOCK) setForms(rows => rows.map(row => row.id === form.id ? form : row));
     setError('');
     setNotice(USE_MOCK ? last(form.history)?.action ?? 'Сохранено' : form.status === 'under_review' ? 'Комиссия назначена' : form.office?.route ? '' : form.status === 'accepted' ? 'Заявка принята' : 'Проверка сохранена');
     window.scrollTo(0, 0);
@@ -173,15 +181,18 @@ export function SecretaryPage() {
     });
   }
   return <>
-    <DashboardPage busy={busy} items={(USE_MOCK ? [false,true] : []).map(value => ({
+    <DashboardPage busy={busy} items={USE_MOCK ? [false,true].map(value => ({
       label: value ? 'Реестр ЭЗ и архив' : 'Заявки', active: registry === value,
       action: () => { setRegistry(value); if (selected) load(); },
+    })) : stages.map(stage => ({
+      label: stage.name, active: phase === stage.key,
+      count: forms.filter(f => !stage.key || stage.states.includes(f.status)).length,
+      action: () => switchStage(stage.key),
     }))} />
     <main className="requests-page secretary">
       <div className="requests-header">
-        <div><p className="workspace-eyebrow">Кабинет секретаря КВЭК</p>
-          <h1>{selected ? 'Заявка №' + selected.id : registry ? 'Реестр ЭЗ' : 'Очередь экспертизы'}</h1>
-          {!selected && <p className="workspace-description">Выберите заявку, чтобы назначить группу или посмотреть мнения экспертов.</p>}
+        <div>
+          <h1>{selected ? 'Заявка №' + selected.id : registry ? 'Реестр ЭЗ' : phase ? stages.find(stage => stage.key === phase)?.name : 'Очередь экспертизы'}</h1>
         </div>
         <div className="certificate-actions">
           {!selected && registry && USE_MOCK && <button className="save-draft-button" disabled={busy || !rows.length}
@@ -190,30 +201,16 @@ export function SecretaryPage() {
           <button className="save-draft-button" disabled={busy} onClick={() => load(selected?.id)}>Обновить</button>
         </div>
       </div>
-      {!selected && !USE_MOCK && <div className="work-stages" role="group" aria-label="Этапы экспертизы">
-        {stages.map(stage => <button key={stage.key} aria-pressed={phase === stage.key}
-          onClick={() => { setPhase(stage.key); setStatus(''); }}>
-          {stage.name}<strong>{forms.filter(f => !stage.key || stage.states.includes(f.status)).length}</strong>
-        </button>)}
-      </div>}
-      {!selected && <div className="secretary-queue-tools">
-        {!USE_MOCK && <>
-          <label className="form-row">Поиск по заявкам
-            <input type="search" aria-label="Поиск заявок" placeholder="Номер, автор или название"
-              value={search} onChange={e => setSearch(e.target.value)} />
-          </label>
-          <label className="form-row">Статус
-            <select aria-label="Статус заявки" value={status} onChange={e => { setStatus(e.target.value); setPhase(''); }}>
-              <option value="">Все статусы</option>
-              {[...new Map(forms.map(f => [f.status, f.status_label || f.status]))].map(([key,label]) =>
-                <option key={key} value={key}>{label}</option>)}
-              {status && !forms.some(f => f.status === status) && <option value={status}>{status}</option>}
-            </select>
-          </label>
-          <label className="sec-check critical-filter"><input type="checkbox" checked={critical} onChange={e => setCritical(e.target.checked)} /> Только критические</label>
-          {(search || status || critical || phase) && <button className="back-button" onClick={() => { setSearch(''); setStatus(''); setPhase(''); setCritical(false); }}>Сбросить отбор</button>}
-        </>}
-        {!busy && <p className="queue-count" role="status">{registry ? 'Заключений' : 'Заявок'}: {rows.length}</p>}
+      {!selected && <div className="registry-tools">
+        {!USE_MOCK && <RegistryFilters rows={stageRows} filters={filters} change={setFilters} registry={false} />}
+        <div className="registry-summary">
+          {!USE_MOCK && <>
+            <label className="sec-check"><input type="checkbox" checked={critical} onChange={e => setCritical(e.target.checked)} /> Только критические</label>
+            {(Object.values(filters).some(Boolean) || critical || phase) &&
+              <button className="back-button" onClick={() => switchStage('')}>Сбросить отбор</button>}
+          </>}
+          {!busy && <span role="status">{registry ? 'Заключений' : 'Заявок'}: {rows.length}</span>}
+        </div>
       </div>}
       {busy && <p role="status">Обработка…</p>}
       {notice && <p role="status" className="sec-notice">{notice}</p>}

@@ -96,39 +96,55 @@ export function Inspection({ f, run, documents }: ActionProps & { documents?: Re
     : !cert?.signed_at || !cert.scan ? 'Нужны подписанная справка и скан'
     : items.some(([key]) => !marks[key]) ? 'Завершите проверку комплекта' : '';
   const preview = !USE_MOCK && f.status !== 'accepted' && f.group_preview;
-  const ReturnPanel = preview ? 'details' : 'section';
+  const [panel, setPanel] = useState<'team' | 'documents' | 'return'>('team');
+  function openPanel(next: typeof panel) {
+    setPanel(next);
+    const target = next === 'team' ? 'commission-title' : next === 'documents' ? 'intake-check' : 'return-title';
+    requestAnimationFrame(() => document.getElementById(target)?.focus());
+  }
   return <>
-    {preview && <CommissionSelection f={f} run={run} inspection={inspection}
-      blocked={!f.revision || !cert ? 'Нет актуальной подачи со справкой' : issue} />}
-    {documents}
-    {(USE_MOCK || (f.revision && cert && f.status !== 'accepted')) && <section className="request-card" id="intake-check" tabIndex={-1}>
-      <h2>Проверка комплекта · v{f.version}</h2>
-      {!USE_MOCK && <div className="intake-progress">
-        <progress aria-label="Проверено пунктов" max={items.length} value={items.filter(([key]) => marks[key]).length} />
-        <span>{items.filter(([key]) => marks[key]).length} из {items.length}</span>
-      </div>}
-      <p className="hint-text">Отметьте все обязательные пункты. При приёме проверка сохранится автоматически.</p>
-      {items.map(([key, label]) => <label key={key} className="sec-check">
-        <input type="checkbox" checked={!!marks[key]} onChange={e => setMarks({ ...marks, [key]: e.target.checked })} />
-        {label}
-      </label>)}
-      <label className="sec-check sec-divider"><input type="checkbox" checked={paper}
-        onChange={e => setPaper(e.target.checked)} /> Бумажные оригиналы получены (отдельная отметка)</label>
-      <label className="form-row">Внутреннее замечание
-        <textarea maxLength={4000} value={note} onChange={e => setNote(e.target.value)} />
-      </label>
-      <div className="request-actions">
-        <button className="save-draft-button" disabled={!dirty}
-          onClick={() => run({ kind: 'check', ...inspection })}>Сохранить проверку</button>
-        {preview && <button className="new-request-button" disabled={!!issue}
-          onClick={() => document.getElementById('commission-title')?.focus()}>К назначению группы ↑</button>}
-        <button className={preview ? 'back-button' : 'new-request-button'} disabled={!!issue} aria-describedby={issue ? issueId : undefined}
-          onClick={() => run({ kind: 'accept', inspection: dirty || !USE_MOCK ? inspection : undefined }, 'Принять проверенную заявку №' + f.id + '?')}>{preview ? 'Принять без назначения' : 'Принять заявку'}</button>
-      </div>
-      {issue && <small id={issueId} role="status" className="hint-text">{issue}</small>}
-    </section>}
-    <ReturnPanel className="request-card intake-return">
-      {preview ? <summary>Возврат автору</summary> : <h2>Возврат автору</h2>}
+    {preview && <div role="group" aria-label="Работа с заявкой" className="intake-tabs">
+      <button aria-pressed={panel === 'team'} onClick={() => openPanel('team')}>Экспертная группа</button>
+      <button aria-pressed={panel === 'documents'} onClick={() => openPanel('documents')}>
+        Документы и проверка · {items.filter(([key]) => marks[key]).length}/{items.length}
+      </button>
+      <button aria-pressed={panel === 'return'} onClick={() => openPanel('return')}>Вернуть автору</button>
+    </div>}
+    {preview && <div hidden={panel !== 'team'}>
+      <CommissionSelection onCheck={() => openPanel('documents')} f={f} run={run} inspection={inspection}
+      blocked={!f.revision || !cert ? 'Нет актуальной подачи со справкой' : issue} />
+    </div>}
+    <div className="inspection-documents" hidden={!!preview && panel !== 'documents'}>
+      {documents}
+      {(USE_MOCK || (f.revision && cert && f.status !== 'accepted')) && <section className="request-card" id="intake-check" tabIndex={-1}>
+        <h2>Проверка комплекта · v{f.version}</h2>
+        {!USE_MOCK && <div className="intake-progress">
+          <progress aria-label="Проверено пунктов" max={items.length} value={items.filter(([key]) => marks[key]).length} />
+          <span>{items.filter(([key]) => marks[key]).length} из {items.length}</span>
+        </div>}
+        <p className="hint-text">Отметьте все обязательные пункты. При приёме проверка сохранится автоматически.</p>
+        {items.map(([key, label]) => <label key={key} className="sec-check">
+          <input type="checkbox" checked={!!marks[key]} onChange={e => setMarks({ ...marks, [key]: e.target.checked })} />
+          {label}
+        </label>)}
+        <label className="sec-check sec-divider"><input type="checkbox" checked={paper}
+          onChange={e => setPaper(e.target.checked)} /> Бумажные оригиналы получены (отдельная отметка)</label>
+        <label className="form-row">Внутреннее замечание
+          <textarea maxLength={4000} value={note} onChange={e => setNote(e.target.value)} />
+        </label>
+        <div className="request-actions">
+          <button className="save-draft-button" disabled={!dirty}
+            onClick={() => run({ kind: 'check', ...inspection })}>Сохранить проверку</button>
+          {preview && <button className="new-request-button" disabled={!!issue}
+            onClick={() => openPanel('team')}>К назначению группы</button>}
+          <button className={preview ? 'back-button' : 'new-request-button'} disabled={!!issue} aria-describedby={issue ? issueId : undefined}
+            onClick={() => run({ kind: 'accept', inspection: dirty || !USE_MOCK ? inspection : undefined }, 'Принять проверенную заявку №' + f.id + '?')}>{preview ? 'Принять без назначения' : 'Принять заявку'}</button>
+        </div>
+        {issue && <small id={issueId} role="status" className="hint-text">{issue}</small>}
+      </section>}
+    </div>
+    <section hidden={!!preview && panel !== 'return'} className="request-card intake-return">
+      <h2 id="return-title" tabIndex={-1}>Возврат автору</h2>
       <label className="form-row">Причина возврата *
         {!USE_MOCK ? <textarea required {...reasonField.props} minLength={3} maxLength={4000} value={reason} onChange={e => setReason(e.target.value)} /> :
         <select required value={reason} onChange={e => setReason(e.target.value)}>
@@ -142,7 +158,7 @@ export function Inspection({ f, run, documents }: ActionProps & { documents?: Re
       {!USE_MOCK && reasonField.hint}
       <button className="withdraw-button" disabled={!reason || (!USE_MOCK && reason.trim().length < 3)}
         onClick={() => run({ kind: 'return', reason, note: comment }, 'Вернуть автору с причиной «' + reason + '»?')}>Вернуть на доработку</button>
-    </ReturnPanel>
+    </section>
   </>;
 }
 
@@ -160,7 +176,7 @@ export function ReturnAfterReview({ f, run }: ActionProps) {
   </section>;
 }
 
-function CommissionSelection({ f, run, inspection, blocked }: ActionProps & { inspection?: CheckInput; blocked?: string }) {
+function CommissionSelection({ f, run, inspection, blocked, onCheck }: ActionProps & { onCheck?: () => void; inspection?: CheckInput; blocked?: string }) {
   const { minimum, quorum, candidates } = (f.selection ?? f.group_preview)!;
   const start = f.group_preview && f.field_id ? { fieldId: f.field_id, inspection } : undefined;
   const [chair, setChair] = useState(0);
@@ -204,8 +220,10 @@ function CommissionSelection({ f, run, inspection, blocked }: ActionProps & { in
         <div className="commission-options">{visible.map(c => <label key={c.id} className={'commission-option' + (members.includes(c.id) ? ' is-selected' : '')}>
           <input type="checkbox" checked={members.includes(c.id)} onChange={() => toggle(c.id)} />
           <span className="candidate-name"><span aria-hidden="true" className="candidate-avatar">{c.name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('')}</span>
-            <strong>{c.name}</strong><small>{c.chair ? 'Может быть председателем' : 'Эксперт'}{c.substitute ? ' · замещающий эксперт' : ''}</small></span>
-          {c.load != null && <small className="candidate-load">Активных назначений · {c.load}</small>}
+            <strong>{c.name}</strong><small>{c.chair ? 'Может быть председателем' : 'Эксперт'}{c.substitute ? ' · замещающий эксперт' : ''}
+              {c.load != null && <> · Активных назначений: {c.load}</>}
+            </small>
+          </span>
         </label>)}</div>
         {!visible.length && <p className="empty-state">{search ? 'Эксперты не найдены. Измените поисковый запрос.' : 'Доступных экспертов пока нет.'}</p>}
         <p className="hint-text">В списке только доступные эксперты подходящего направления без выявленного конфликта интересов.</p>
@@ -223,8 +241,8 @@ function CommissionSelection({ f, run, inspection, blocked }: ActionProps & { in
           </select>
         </div>
         {inspection && <button className="check-link" disabled={!f.revision || !f.certificates?.length}
-          onClick={() => document.getElementById('intake-check')?.focus()}>
-          {blocked ? 'Проверить документы ↓' : '✓ Комплект проверен'}
+          onClick={onCheck}>
+          {blocked ? 'Проверить документы' : '✓ Комплект проверен'}
         </button>}
         <p className="hint-text" role="status">{issue || blocked || 'Группа готова к назначению. Эксперты получат доступ к материалам заявки.'}</p>
         <button className="new-request-button" disabled={!!issue || !!blocked || !f.event_id}
