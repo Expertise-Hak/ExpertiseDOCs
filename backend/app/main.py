@@ -1496,6 +1496,44 @@ def delete_draft(
     return Response(status_code=204)
 
 
+@app.get('/forms/{form_id}/paper-instructions', tags=['Author'], summary='Инструкция по передаче бумажных оригиналов')
+def paper_instructions(form_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
+    form = get_owned_form(db, form_id, user.id)
+    return {
+        "form_id": form.id,
+        "available_after_submission": True,
+        "when": "После электронной подачи заявки",
+        "documents": ["Распечатанные материалы", "Оригинал подписанной авторской справки"],
+        "delivery": {
+            "organization": "ЦИСПТ",
+            "floor": "2 этаж",
+            "zone": "5.6",
+            "office": "2.5",
+            "address": "ЦИСПТ, 2 этаж, зона 5.6, каб. 2.5",
+        },
+        "note": "Электронная загрузка скана авторской справки не заменяет передачу оригинала.",
+    }
+
+
+@app.get('/forms/{form_id}/external-instructions', tags=['Author'], summary='Порядок подготовки служебной записки для внешней экспертизы')
+def author_external_instructions(form_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
+    form = get_owned_form(db, form_id, user.id)
+    return {
+        "form_id": form.id,
+        "status": form.status.value,
+        "notice": "ЦИСПТ уведомляет ответственного автора или отправителя письмом.",
+        "steps": [
+            "Подготовить служебную записку на бумажном носителе.",
+            "Получить подпись руководителя проекта или научного центра.",
+            "Загрузить служебную записку в Тессу в раздел «Прочие СЗ».",
+            "Провести согласование: ПО → ФЭУ → ЦИСПТ.",
+            "Направлять материал на внешнюю экспертизу только после согласования служебной записки.",
+        ],
+        "demo_mode": "В демо этапы фиксируются вручную; интеграции с Тессой и отправки писем нет.",
+        "history": external_review.latest_events(db, form.id),
+    }
+
+
 @app.get('/forms/{form_id}/history', tags=['Author'], summary='История заявки и комментарии')
 def my_form_history(form_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
     get_owned_form(db, form_id, user.id)
