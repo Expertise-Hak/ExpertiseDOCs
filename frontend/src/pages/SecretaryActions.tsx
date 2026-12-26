@@ -249,13 +249,14 @@ function CommissionSelection({ f, run, inspection, blocked, onCheck }: ActionPro
         <div className="commission-options">{visible.map(c => <label key={c.id} className={'commission-option' + (members.includes(c.id) ? ' is-selected' : '')}>
           <input type="checkbox" checked={members.includes(c.id)} onChange={() => toggle(c.id)} />
           <span className="candidate-name"><span aria-hidden="true" className="candidate-avatar">{c.name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('')}</span>
-            <strong>{c.name}</strong><small>{c.chair ? 'Может быть председателем' : 'Эксперт'}{c.substitute ? ' · замещающий эксперт' : ''}
+            <strong>{c.rank ? `№${c.rank} · ` : ''}{c.name}</strong><small>{c.chair ? 'Может быть председателем' : 'Эксперт'}{c.substitute ? ' · замещающий эксперт' : ''}
               {c.load != null && <> · Активных назначений: {c.load}</>}
+              {c.accepts_urgent && ' · Принимает срочные'}{c.reserve_only && ' · Резерв'}
             </small>
           </span>
         </label>)}</div>
         {!visible.length && <p className="empty-state">{search ? 'Эксперты не найдены. Измените поисковый запрос.' : 'Доступных экспертов пока нет.'}</p>}
-        <p className="hint-text">В списке только доступные эксперты подходящего направления без выявленного конфликта интересов.</p>
+        <p className="hint-text">Кандидаты подходят по направлению и доступны. Сначала основной список, затем резерв. Для критических заявок приоритет у принимающих срочные, далее учитываются замещение и нагрузка.</p>
       </div>
       <aside className="commission-summary" aria-label="Выбранный состав">
         <h3>Состав группы <span>{members.length}</span></h3>

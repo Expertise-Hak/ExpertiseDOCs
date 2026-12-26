@@ -9,13 +9,14 @@ type Direction = { id: number; name: string; is_active: boolean };
 interface Expert {
   id: number; user_id: number; full_name: string; email: string;
   subdivision: string; work_position: string; fields: Direction[];
-  status: keyof typeof statuses; user_status: string; user_role?: string | null; substitute: number | null;
+  status: keyof typeof statuses; availability?: string; user_status: string; user_role?: string | null; substitute: number | null;
   absence_from: string | null; absence_to: string | null; load: number; warning: string | null;
 }
 
 function available(expert: Expert) {
   const today = new Date().toLocaleDateString('sv-SE');
-  return expert.user_status === 'active' && (expert.user_role === undefined || expert.user_role === 'expert') && expert.status === 'available' &&
+  return expert.user_status === 'active' && (expert.user_role === undefined || expert.user_role === 'expert') &&
+    expert.status === 'available' && (expert.availability === undefined || expert.availability === 'ready') &&
     !(expert.absence_from && expert.absence_from <= today && (!expert.absence_to || today <= expert.absence_to));
 }
 

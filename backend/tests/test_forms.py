@@ -421,6 +421,38 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
     available = checked(client.get(office_path, headers=office))["selection"]["candidates"]
     assert [item["id"] for item in available if item["chair"]] == [expert.id]
     assert client.post(assign, json={**team, "event_id": 1}, headers=office).status_code == 409
+    availability = "/expert/me/availability"
+    assert client.get(availability, headers=author).status_code == 403
+    assert checked(client.get(availability, headers=reviewer))["directions"] == [field.name]
+    def personal(headers, status="ready", urgent=False, reserve=False):
+        return client.put(availability, headers=headers, json=dict(
+            availability=status, accepts_urgent=urgent, reserve_only=reserve,
+        ))
+    assert personal(colleagues[0], urgent=True, reserve=True).status_code == 422
+    checked(personal(reviewer, reserve=True))
+    checked(personal(colleagues[0], urgent=True))
+    candidates = checked(client.get(office_path, headers=office))["selection"]["candidates"]
+    assert candidates[-1]["id"] == expert.id and candidates[-1]["reserve_only"]
+    assert [item["rank"] for item in candidates] == [1, 2, 3]
+    checked(personal(colleagues[0]))
+    checked(personal(colleagues[1], urgent=True))
+    form = db.get(Form, draft["id"])
+    original_deadline, original_critical = form.first_disclosure_date, form.is_critical
+    form.first_disclosure_date = date.today()
+    form.is_critical = False
+    db.commit()
+    critical_card = checked(client.get(office_path, headers=office))
+    assert critical_card["is_critical"]
+    assert critical_card["selection"]["candidates"][0]["id"] == members[2]
+    form.first_disclosure_date = original_deadline
+    form.is_critical = original_critical
+    db.commit()
+    assert not checked(personal(colleagues[0], status="business_trip"))["can_be_assigned"]
+    assert client.post(assign, json=team, headers=office).status_code == 409
+    candidates = checked(client.get(office_path, headers=office))["selection"]["candidates"]
+    assert members[1] not in {item["id"] for item in candidates}
+    checked(personal(colleagues[0], urgent=True))
+    assert checked(client.get(availability, headers=reviewer))["reserve_only"]
     for _ in range(2):
         assigned = checked(client.post(assign, json=team, headers=office))
         assert assigned["assigned_expert_ids"] == members
@@ -533,6 +565,11 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
     assert opinions[0]["opinion"]["wording"] == {"А": option.label}
     proposal = checked(client.get(office_path, headers=office))["conclusion_proposal"]["text"]
     assert title in proposal and proposal.count(option.label) == 1
+    assert all(len(item["documents"]) == 1 for item in opinions)
+    review_pdf_url = office_path + "/review-documents/" + opinions[0]["documents"][0]["id"]
+    assert client.get(review_pdf_url, headers=office).content == revisions[-2]
+    assert client.get(review_pdf_url, headers=author).status_code == 403
+    assert client.get(review_pdf_url, headers=colleagues[0]).status_code == 403
     assert "opinions" not in checked(client.get(path, headers=author))
     assert not db.scalar(text("SELECT has_table_privilege(current_user, 'opinion_records', 'UPDATE,DELETE')"))
     for version in (1, 2):

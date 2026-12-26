@@ -7,8 +7,11 @@ import type { ReturnedReviewDocument } from '../types';
 const features: ViewerConfig['features'] = { 'documents.open': false, 'documents.tabs': false, 'documents.download': false };
 const strings: ViewerConfig['strings'] = { ru: { 'panel:comments': 'Комментарии' } };
 
-export default function ReturnedReviewPdf({ formId, document, preview = false }: {
-  formId: number; document: ReturnedReviewDocument; preview?: boolean;
+export default function ReturnedReviewPdf({ formId, document, preview = false, loadPdf }: {
+  formId: number;
+  document: ReturnedReviewDocument;
+  preview?: boolean;
+  loadPdf?: (formId: number, objectId: string) => Promise<Blob>;
 }) {
   const [file, setFile] = useState<File>();
   const [open, setOpen] = useState(false);
@@ -24,7 +27,8 @@ export default function ReturnedReviewPdf({ formId, document, preview = false }:
     setError('');
     setBusy(true);
     try {
-      const pdf = file ?? new File([await downloadReturnedDocument(formId, document.id, preview)],
+      const pdf = file ?? new File([await (loadPdf ?? ((id, objectId) =>
+        downloadReturnedDocument(id, objectId, preview)))(formId, document.id)],
         document.filename, { type: 'application/pdf' });
       setFile(pdf);
       if (download) downloadBlob(pdf, pdf.name);

@@ -328,6 +328,31 @@ def publish_documents(db: Session, form_id: int, return_id: int):
     """), dict(form=form_id)).scalar_one()
 
 
+def secretary_documents(db: Session, form_id: int, submission_version: int | None = None,
+                        object_id: UUID | None = None):
+    return db.execute(text("""
+        SELECT v.assignment_id, v.object_id, v.owner_id, v.filename
+        FROM review_document_versions v
+        JOIN form_assignments a ON a.id=v.assignment_id AND a.status='completed'
+        JOIN opinion_records o ON o.assignment_id=a.id AND o.form_id=a.form_id
+            AND o.version=v.opinion_version AND o.confirmed AND o.actor_id=v.owner_id
+        WHERE a.form_id=:form AND (CAST(:submission AS integer) IS NULL OR a.submission_version=:submission)
+          AND (CAST(:object AS uuid) IS NULL OR v.object_id=CAST(:object AS uuid))
+        ORDER BY v.assignment_id, v.source_file_id
+    """), dict(form=form_id, submission=submission_version, object=object_id)).mappings().all()
+
+
+@router.get("/secretary/forms/{form_id}/review-documents/{object_id}",
+            summary="Просмотреть подписанный PDF эксперта по заявке")
+def secretary_review_pdf(form_id: int, object_id: UUID, db: Session = Depends(get_db),
+                         user: User = Depends(require_role("IECC_secretary"))):
+    get_secretary_form(db, form_id)
+    rows = secretary_documents(db, form_id, object_id=object_id)
+    if not rows:
+        raise HTTPException(404, "Подписанный PDF эксперта не найден")
+    return stream_pdf(review_storage(), rows[0])
+
+
 def published_documents(db: Session, form_id: int, object_id: UUID | None = None):
     return db.execute(text("""
         SELECT r.id AS return_id, v.object_id, v.owner_id, 'Замечания к материалу.pdf' AS filename

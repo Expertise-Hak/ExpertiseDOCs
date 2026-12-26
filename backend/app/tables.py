@@ -268,6 +268,9 @@ class Expert(Base):
     absence_from = Column(Date)
     absence_to = Column(Date)
     load = Column(Integer, nullable=False, default=0)
+    availability = Column(Text, nullable=False, server_default="ready")
+    accepts_urgent = Column(Boolean, nullable=False, server_default="false")
+    reserve_only = Column(Boolean, nullable=False, server_default="false")
     user = relationship('User')
     substitute_expert = relationship("Expert", remote_side=[id])
 

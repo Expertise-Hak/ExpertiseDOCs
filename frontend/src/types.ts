@@ -126,11 +126,11 @@ export interface Form {
   selection?: {
     minimum: number;
     quorum: number;
-    candidates: { id: number; name: string; chair: boolean; substitute: boolean; load?: number }[];
+    candidates: { id: number; name: string; chair: boolean; substitute: boolean; load?: number; rank?: number; accepts_urgent?: boolean; reserve_only?: boolean }[];
   };
   active_fields?: Field[];
   event_id?: number;
-  opinions?: { version: number; recorded_at: string; opinion: {
+  opinions?: { assignment_id?: number; version: number; recorded_at: string; documents?: { id: string; filename: string }[]; opinion: {
     author: string; reason: string; decision: string; missing: string; wording: Record<string,string>;
   } }[];
   edition?: import('./pages/EditionPanel').Edition | null;

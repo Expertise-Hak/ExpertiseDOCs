@@ -8,6 +8,7 @@ import { ApiError, USE_MOCK } from '../api/client';
 import { expertApi } from '../api/expert';
 import type { Assignment, AssignmentRow, ExpertCommand, ReviewInput } from '../api/expert.interface';
 import { clauses, decisions, opinionText, reviewErrors } from '../api/expertRules';
+import { ExpertAvailability } from './ExpertAvailability';
 import { DashboardPage } from './DashboardPage';
 import { DocumentPreview } from './DocumentPreview';
 import { Deadline, RecordInfo, Status } from './RequestInfo';
@@ -261,6 +262,7 @@ export function ExpertPage() {
       {notice && <p className="sec-notice" role="status">{notice}</p>}
       {error && <div className="error" role="alert">{error}
         <button className="back-button" disabled={busy} onClick={() => navigate(retry)}>Обновить данные</button></div>}
+      {!USE_MOCK && !selected && retry === undefined && <ExpertAvailability />}
       {editions.map(item => <EditionPanel key={item.form_id + '-' + item.version}
         edition={item} item={item} refresh={() => load()} />)}
       <fieldset disabled={busy}>
