@@ -1,4 +1,6 @@
 from datetime import datetime, timezone, timedelta, date
+import csv
+from io import BytesIO, StringIO
 from pathlib import Path
 from decimal import Decimal
 from time import perf_counter
@@ -11,7 +13,7 @@ from fastapi import APIRouter, FastAPI, Depends, HTTPException, status, UploadFi
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session, joinedload
 from typing import Literal
-from sqlalchemy import or_, func, text
+from sqlalchemy import or_, func, text, and_
 from app.database import get_db
 from app.files import router as s3_files_router
 from app.upload_limits import MIB, UploadLimitRoute, max_upload_size_mib, validate_file_size
@@ -21,14 +23,17 @@ from app.tables import (
     FileType, FormReturn, Expert, ExpertStatus, FormAssignment,
     ReturnReason, AssignmentStatus, ReviewOption, ExpertReview,
     ExpertReviewOption, ReviewStatus, FinalConclusion, ConclusionStatus,
-    FormEvent, AuthorCertificate, CertificateAudit, AuthSession)
+    FormEvent, AuthorCertificate, CertificateAudit, AuthSession, MaterialType,
+    CommissionSetting, AuditLog, DocumentTemplate)
 from app.schemes import (
     UserRegister, TokenResponse, RefreshRequest, UserOut,
-    RoleUpdate, FieldCreate, FieldUpdate, FieldExpertUpdate, UserLogin, UserStatusUpdate, FormDraftCreate,
+    RoleUpdate, FieldCreate, FieldExpertUpdate, UserLogin, UserStatusUpdate, FormDraftCreate,
     FormDraftUpdate, FormWithdrawal, FormSubmit, FormResponse, FormFileOut,
     ReturnRequest, AssignExperts, CoauthorOut, ReviewSave, ConclusionCreate,
     AuthorCertificateCreate, AuthorCertificateResponse, CertificateSignRequest,
-    CertificateCheckRequest, IntakeCheck, SecretaryCard, RouteSelection, ChairChange, StartReview)
+    CertificateCheckRequest, IntakeCheck, SecretaryCard, RouteSelection, ChairChange, StartReview,
+    AdminUserCreate, FieldUpdate, DirectoryCreate, DirectoryUpdate, ReviewOptionUpdate,
+    ExpertCreate, ExpertUpdate, CommissionSettingUpdate, DocumentTemplateCreate, DocumentTemplateUpdate)
 from app.auth import (
     hash_password, verify_password, start_session, session_tokens, read_session_token,
     get_current_user, require_role, security)
@@ -56,6 +61,17 @@ STORAGE_DIR = Path(os.getenv('STORAGE_DIR', '/app/storage'))
 STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 upload_router = APIRouter(route_class=UploadLimitRoute)
 
+def record_audit(db: Session, action: str, actor_id: int | None = None, *,
+                 object_type: str | None = None, object_id: int | str | None = None,
+                 request: Request | None = None, details: dict | None = None) -> AuditLog:
+    client_ip = request.client.host if request and request.client else None
+    entry = AuditLog(actor_id=actor_id, action=action, object_type=object_type,
+                     object_id=str(object_id) if object_id is not None else None,
+                     ip_address=client_ip, details=json.loads(json.dumps(details or {}, ensure_ascii=False, default=str)))
+    db.add(entry)
+    return entry
+
+
 @app.post("/register", response_model=UserOut, status_code=201, tags=["Auth"], summary="Регистрация нового пользователя", description="Пользователю автоматически назначается роль автора", responses={
         201: {
             "description": "Пользователь успешно зарегистрирован"
@@ -67,7 +83,7 @@ upload_router = APIRouter(route_class=UploadLimitRoute)
             "description": "Внутренняя ошибка сервера"
         }
     })
-def register(data: UserRegister, db: Session = Depends(get_db)):
+def register(data: UserRegister, request: Request, db: Session = Depends(get_db)):
     existing = db.query(User).filter(User.email == data.email).first()
     if existing:
         raise HTTPException(status_code=409, detail="Пользователь с такой почтой уже существует")
@@ -78,8 +94,10 @@ def register(data: UserRegister, db: Session = Depends(get_db)):
     user = User(full_name=data.full_name, email=data.email, password_hash=hash_password(data.password), role_id=default_role.id)
     try:
         db.add(user)
+        db.flush()
+        record_audit(db, "user_registered", user.id, object_type="user", object_id=user.id,
+                     request=request, details={"role": default_role.code})
         db.commit()
-        db.refresh(user)
     except Exception:
         db.rollback()
         raise
@@ -96,7 +114,7 @@ def register(data: UserRegister, db: Session = Depends(get_db)):
             "description": "Доступ запрещен"
         }
     })
-def login(data: UserLogin, response: Response, db: Session = Depends(get_db)):
+def login(data: UserLogin, response: Response, request: Request, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.email == data.email).first()
     if not user or not verify_password(data.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Неверная информация")
@@ -108,6 +126,8 @@ def login(data: UserLogin, response: Response, db: Session = Depends(get_db)):
     now = datetime.now(timezone.utc)
     user.last_login = now
     tokens = start_session(db, user, now)
+    record_audit(db, "login", user.id, object_type="user", object_id=user.id,
+                 request=request, details={"role": user.role.code})
     db.commit()
     response.headers["Cache-Control"] = "no-store"
     return tokens
@@ -194,8 +214,9 @@ def list_chairs(db: Session = Depends(get_db), admin: User = Depends(require_rol
 
 
 @app.put("/admin/chairs/{user_id}", tags=["Admin"])
-def set_chair(user_id: int, data: ChairChange, db: Session = Depends(get_db),
+def set_chair(user_id: int, data: ChairChange, request: Request, db: Session = Depends(get_db),
               admin: User = Depends(require_role("admin"))):
+    lock_admin_access(db, admin)
     target = db.query(User).filter_by(id=user_id).with_for_update().first()
     if (not target or target.status != UserStatus.ACTIVE or not target.role
             or target.role.code != "expert" or not db.query(Expert.id).filter_by(user_id=user_id).first()):
@@ -205,21 +226,62 @@ def set_chair(user_id: int, data: ChairChange, db: Session = Depends(get_db),
         raise HTTPException(409, "Полномочия изменились. Обновите список")
     if data.enabled != enabled:
         change_chair(db, user_id, admin.id, data.enabled)
+        record_audit(db, "chair_authority_changed", admin.id, object_type="user", object_id=user_id,
+                     request=request, details={"enabled": data.enabled})
         db.commit()
     return {"id": user_id, "enabled": data.enabled}
 
 
+@app.get('/admin/roles', tags=['Admin'], summary='Доступные роли пользователей')
+def admin_roles(db: Session = Depends(get_db), admin: User = Depends(require_role('admin'))):
+    return [dict(id=item.id, code=item.code, description=item.description)
+            for item in db.query(Role).order_by(Role.code).all()]
+
+
 @app.get('/admin/users', tags=['Admin'], summary='Список пользователей')
-def get_users(db: Session = Depends(get_db), user: User = Depends(require_role('admin'))):
+def get_users(search: str | None = Query(default=None, max_length=255),
+              role: str | None = Query(default=None, max_length=100),
+              status_filter: UserStatus | None = Query(default=None, alias='status'),
+              skip: int = Query(default=0, ge=0), limit: int = Query(default=50, ge=1, le=100),
+              db: Session = Depends(get_db), user: User = Depends(require_role('admin'))):
+    query = db.query(User).join(Role, isouter=True)
+    if search:
+        pattern = f"%{search.strip()}%"
+        query = query.filter(or_(User.full_name.ilike(pattern), User.email.ilike(pattern)))
+    if role:
+        query = query.filter(Role.code == role)
+    if status_filter:
+        query = query.filter(User.status == status_filter)
+    rows = query.order_by(User.full_name, User.id).offset(skip).limit(limit).all()
     return [{"id": item.id, "full_name": item.full_name, "email": item.email,
-             "role": item.role.code if item.role else None, "status": item.status,
+             "role": item.role.code if item.role else None, "status": item.status.value,
              "last_login": item.last_login}
-            for item in db.query(User).order_by(User.full_name).all()]
+            for item in rows]
+
+
+@app.post('/admin/users', response_model=UserOut, status_code=201, tags=['Admin'], summary='Создать пользователя')
+def create_user(data: AdminUserCreate, request: Request, db: Session = Depends(get_db),
+                admin: User = Depends(require_role('admin'))):
+    lock_admin_access(db, admin)
+    if db.query(User.id).filter(func.lower(User.email) == data.email.lower()).first():
+        raise HTTPException(409, 'Пользователь с таким email уже существует')
+    role = db.query(Role).filter_by(code=data.role_name).first()
+    if not role:
+        raise HTTPException(400, 'Указанная роль не существует')
+    user = User(full_name=data.full_name.strip(), email=data.email,
+                password_hash=hash_password(data.password), role_id=role.id, status=UserStatus.ACTIVE)
+    db.add(user)
+    db.flush()
+    record_audit(db, 'user_created', admin.id, object_type='user', object_id=user.id,
+                 request=request, details={'role': role.code})
+    db.commit()
+    return UserOut(id=user.id, full_name=user.full_name, email=user.email, role=role.code)
 
 
 @app.get('/admin/fields', tags=['Admin'])
 def admin_fields(db: Session = Depends(get_db), admin: User = Depends(require_role('admin'))):
-    return [dict(id=f.id, name=f.name, is_active=f.is_active)
+    return [dict(id=f.id, code=f.code, name=f.name, description=f.description,
+                 route=f.route, is_active=f.is_active)
             for f in db.query(Field).order_by(Field.name, Field.id).all()]
 
 
@@ -259,28 +321,417 @@ def set_field_expert(field_id: int, expert_id: int, data: FieldExpertUpdate,
 
 
 @app.post('/admin/fields', tags=['Admin'], status_code=201)
-def create_field(data: FieldCreate, db: Session = Depends(get_db),
+def create_field(data: FieldCreate, request: Request, db: Session = Depends(get_db),
                  admin: User = Depends(require_role('admin'))):
+    lock_admin_access(db, admin)
     db.execute(text('SELECT pg_advisory_xact_lock(691734280520)'))
     if db.query(Field.id).filter(func.lower(Field.name) == data.name.lower()).first():
         raise HTTPException(409, 'Направление с таким названием уже существует')
-    field = Field(name=data.name, code='custom-' + uuid.uuid4().hex, is_active=True)
+    field = Field(name=data.name, code='custom-' + uuid.uuid4().hex, description=data.description,
+                  route=data.route, is_active=True)
     db.add(field)
+    db.flush()
+    record_audit(db, 'field_created', admin.id, object_type='field', object_id=field.id,
+                 request=request, details={'name': field.name, 'route': field.route})
     db.commit()
     db.refresh(field)
-    return dict(id=field.id, name=field.name, is_active=field.is_active)
+    return dict(id=field.id, code=field.code, name=field.name, description=field.description,
+                route=field.route, is_active=field.is_active)
 
 
 @app.patch('/admin/fields/{field_id}', tags=['Admin'])
-def update_field(field_id: int, data: FieldUpdate, db: Session = Depends(get_db),
-                 admin: User = Depends(require_role('admin'))):
+def update_field(field_id: int, data: FieldUpdate, request: Request,
+                 db: Session = Depends(get_db), admin: User = Depends(require_role('admin'))):
+    lock_admin_access(db, admin)
     field = db.query(Field).filter_by(id=field_id).with_for_update().first()
     if field is None:
         raise HTTPException(404, 'Направление не найдено')
-    field.is_active = data.is_active
+    changes = data.model_dump(exclude_unset=True)
+    if not changes:
+        raise HTTPException(422, 'Укажите изменения')
+    if 'name' in changes and db.query(Field.id).filter(
+            func.lower(Field.name) == changes['name'].lower(), Field.id != field.id).first():
+        raise HTTPException(409, 'Направление с таким названием уже существует')
+    old = {key: getattr(field, key) for key in changes}
+    for key, value in changes.items():
+        setattr(field, key, value)
+    record_audit(db, 'field_updated', admin.id, object_type='field', object_id=field.id,
+                 request=request, details={'before': old, 'after': changes})
     db.commit()
-    db.refresh(field)
-    return dict(id=field.id, name=field.name, is_active=field.is_active)
+    return dict(id=field.id, code=field.code, name=field.name, description=field.description,
+                route=field.route, is_active=field.is_active)
+
+
+@app.get('/material-types', tags=['Forms'], summary='Список активных видов материала')
+def list_material_types(db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
+    return [dict(id=item.id, code=item.code, name=item.name)
+            for item in db.query(MaterialType).filter_by(is_active=True).order_by(MaterialType.name).all()]
+
+
+@app.get('/admin/material-types', tags=['Admin'])
+def admin_material_types(db: Session = Depends(get_db), admin: User = Depends(require_role('admin'))):
+    return [dict(id=item.id, code=item.code, name=item.name, is_active=item.is_active)
+            for item in db.query(MaterialType).order_by(MaterialType.name, MaterialType.id).all()]
+
+
+@app.post('/admin/material-types', status_code=201, tags=['Admin'])
+def create_material_type(data: DirectoryCreate, request: Request, db: Session = Depends(get_db),
+                         admin: User = Depends(require_role('admin'))):
+    lock_admin_access(db, admin)
+    if db.query(MaterialType.id).filter(or_(func.lower(MaterialType.code) == data.code.lower(),
+                                            func.lower(MaterialType.name) == data.name.lower())).first():
+        raise HTTPException(409, 'Вид материала с таким кодом или названием уже существует')
+    item = MaterialType(code=data.code.lower(), name=data.name, is_active=True)
+    db.add(item)
+    db.flush()
+    record_audit(db, 'material_type_created', admin.id, object_type='material_type', object_id=item.id,
+                 request=request, details={'code': item.code, 'name': item.name})
+    db.commit()
+    return dict(id=item.id, code=item.code, name=item.name, is_active=item.is_active)
+
+
+@app.patch('/admin/material-types/{item_id}', tags=['Admin'])
+def update_material_type(item_id: int, data: DirectoryUpdate, request: Request,
+                         db: Session = Depends(get_db), admin: User = Depends(require_role('admin'))):
+    lock_admin_access(db, admin)
+    item = db.query(MaterialType).filter_by(id=item_id).with_for_update().first()
+    if not item:
+        raise HTTPException(404, 'Вид материала не найден')
+    changes = data.model_dump(exclude_unset=True)
+    if not changes:
+        raise HTTPException(422, 'Укажите изменения')
+    if 'name' in changes and db.query(MaterialType.id).filter(
+            func.lower(MaterialType.name) == changes['name'].lower(), MaterialType.id != item.id).first():
+        raise HTTPException(409, 'Вид материала с таким названием уже существует')
+    before = {key: getattr(item, key) for key in changes}
+    for key, value in changes.items():
+        setattr(item, key, value)
+    record_audit(db, 'material_type_updated', admin.id, object_type='material_type', object_id=item.id,
+                 request=request, details={'before': before, 'after': changes})
+    db.commit()
+    return dict(id=item.id, code=item.code, name=item.name, is_active=item.is_active)
+
+
+@app.get('/admin/return-reasons', tags=['Admin'])
+def admin_return_reasons(db: Session = Depends(get_db), admin: User = Depends(require_role('admin'))):
+    return [dict(id=item.id, code=item.code, name=item.name, is_active=item.is_active)
+            for item in db.query(ReturnReason).order_by(ReturnReason.name, ReturnReason.id).all()]
+
+
+@app.post('/admin/return-reasons', status_code=201, tags=['Admin'])
+def create_return_reason(data: DirectoryCreate, request: Request, db: Session = Depends(get_db),
+                         admin: User = Depends(require_role('admin'))):
+    lock_admin_access(db, admin)
+    if db.query(ReturnReason.id).filter(or_(func.lower(ReturnReason.code) == data.code.lower(),
+                                            func.lower(ReturnReason.name) == data.name.lower())).first():
+        raise HTTPException(409, 'Причина возврата с таким кодом или названием уже существует')
+    item = ReturnReason(code=data.code.lower(), name=data.name, is_active=True)
+    db.add(item)
+    db.flush()
+    record_audit(db, 'return_reason_created', admin.id, object_type='return_reason', object_id=item.id,
+                 request=request, details={'code': item.code, 'name': item.name})
+    db.commit()
+    return dict(id=item.id, code=item.code, name=item.name, is_active=item.is_active)
+
+
+@app.patch('/admin/return-reasons/{item_id}', tags=['Admin'])
+def update_return_reason(item_id: int, data: DirectoryUpdate, request: Request,
+                         db: Session = Depends(get_db), admin: User = Depends(require_role('admin'))):
+    lock_admin_access(db, admin)
+    item = db.query(ReturnReason).filter_by(id=item_id).with_for_update().first()
+    if not item:
+        raise HTTPException(404, 'Причина возврата не найдена')
+    changes = data.model_dump(exclude_unset=True)
+    if not changes:
+        raise HTTPException(422, 'Укажите изменения')
+    if 'name' in changes and db.query(ReturnReason.id).filter(
+            func.lower(ReturnReason.name) == changes['name'].lower(), ReturnReason.id != item.id).first():
+        raise HTTPException(409, 'Причина возврата с таким названием уже существует')
+    before = {key: getattr(item, key) for key in changes}
+    for key, value in changes.items():
+        setattr(item, key, value)
+    record_audit(db, 'return_reason_updated', admin.id, object_type='return_reason', object_id=item.id,
+                 request=request, details={'before': before, 'after': changes})
+    db.commit()
+    return dict(id=item.id, code=item.code, name=item.name, is_active=item.is_active)
+
+
+@app.get('/admin/review-options', tags=['Admin'])
+def admin_review_options(db: Session = Depends(get_db), admin: User = Depends(require_role('admin'))):
+    return [dict(id=item.id, code=item.code, label=item.label, description=item.description,
+                 sort_order=item.sort_order, is_active=item.is_active)
+            for item in db.query(ReviewOption).order_by(ReviewOption.sort_order, ReviewOption.id).all()]
+
+
+@app.patch('/admin/review-options/{item_id}', tags=['Admin'])
+def update_review_option(item_id: int, data: ReviewOptionUpdate, request: Request,
+                         db: Session = Depends(get_db), admin: User = Depends(require_role('admin'))):
+    lock_admin_access(db, admin)
+    item = db.query(ReviewOption).filter_by(id=item_id).with_for_update().first()
+    if not item:
+        raise HTTPException(404, 'Формулировка не найдена')
+    changes = data.model_dump(exclude_unset=True)
+    if not changes:
+        raise HTTPException(422, 'Укажите изменения')
+    before = {key: getattr(item, key) for key in changes}
+    for key, value in changes.items():
+        setattr(item, key, value)
+    record_audit(db, 'review_option_updated', admin.id, object_type='review_option', object_id=item.id,
+                 request=request, details={'code': item.code, 'before': before, 'after': changes})
+    db.commit()
+    return dict(id=item.id, code=item.code, label=item.label, description=item.description,
+                sort_order=item.sort_order, is_active=item.is_active)
+
+
+@app.get('/admin/experts', tags=['Admin'], summary='Реестр экспертов')
+def admin_experts(db: Session = Depends(get_db), admin: User = Depends(require_role('admin'))):
+    rows = (db.query(Expert).join(Expert.user).options(joinedload(Expert.user))
+            .order_by(User.full_name, Expert.id).all())
+    load_by_id = dict(db.query(FormAssignment.expert_id, func.count(FormAssignment.id)).filter(
+        FormAssignment.status == AssignmentStatus.ACTIVE).group_by(FormAssignment.expert_id).all())
+    names = {field.id: field.name for field in db.query(Field).all()}
+    experts_by_id = {item.id: item for item in rows}
+    today = date.today()
+    result = []
+    for item in rows:
+        load = load_by_id.get(item.id, 0)
+        unavailable = (item.status != ExpertStatus.AVAILABLE
+                       or bool(item.absence_from and item.absence_from <= today
+                               and (item.absence_to is None or today <= item.absence_to)))
+        substitute = experts_by_id.get(item.substitute)
+        substitute_available = bool(
+            substitute and substitute.status == ExpertStatus.AVAILABLE
+            and substitute.user.status == UserStatus.ACTIVE and substitute.user.role
+            and substitute.user.role.code == 'expert'
+            and not (substitute.absence_from and substitute.absence_from <= today
+                     and (substitute.absence_to is None or today <= substitute.absence_to))
+        )
+        warning = ('Есть активные назначения, но нет доступного замещающего эксперта'
+                   if load and unavailable and not substitute_available else None)
+        result.append(dict(id=item.id, user_id=item.user_id, full_name=item.user.full_name,
+                           email=item.user.email, work_position=item.work_position,
+                           subdivision=item.subdivision,
+                           fields=[dict(id=field_id, name=names.get(field_id)) for field_id in item.fields or []],
+                           status=item.status.value, substitute=item.substitute,
+                           absence_from=item.absence_from, absence_to=item.absence_to,
+                           load=load, active_assignments=load, warning=warning,
+                           user_status=item.user.status.value))
+    return result
+
+
+def validate_expert_fields(db: Session, field_ids: list[int]):
+    rows = db.query(Field).filter(Field.id.in_(field_ids), Field.is_active.is_(True)).all() if field_ids else []
+    if len(rows) != len(set(field_ids)):
+        raise HTTPException(422, 'Одно или несколько направлений не найдены или неактивны')
+
+
+def validate_substitute(db: Session, expert_id: int, substitute_id: int | None):
+    if substitute_id is None:
+        return
+    substitute = db.query(Expert).join(Expert.user).filter(Expert.id == substitute_id).with_for_update(read=True).first()
+    today = date.today()
+    unavailable_today = bool(substitute and substitute.absence_from and substitute.absence_from <= today
+                             and (substitute.absence_to is None or today <= substitute.absence_to))
+    if (not substitute or substitute.id == expert_id or substitute.status != ExpertStatus.AVAILABLE
+            or unavailable_today or substitute.user.status != UserStatus.ACTIVE
+            or not substitute.user.role or substitute.user.role.code != 'expert'):
+        raise HTTPException(422, 'Замещающий должен быть другим действующим и доступным экспертом')
+    if substitute.substitute == expert_id:
+        raise HTTPException(422, 'Нельзя создавать циклическое замещение')
+
+
+@app.post('/admin/experts', status_code=201, tags=['Admin'])
+def create_expert(data: ExpertCreate, request: Request, db: Session = Depends(get_db),
+                  admin: User = Depends(require_role('admin'))):
+    lock_admin_access(db, admin)
+    user = db.query(User).filter_by(id=data.user_id).with_for_update().first()
+    if not user or user.status != UserStatus.ACTIVE or not user.role or user.role.code != 'expert':
+        raise HTTPException(409, 'Для реестра нужен активный пользователь с ролью expert')
+    if db.query(Expert.id).filter_by(user_id=user.id).first():
+        raise HTTPException(409, 'Профиль эксперта уже существует')
+    try:
+        expert_status = ExpertStatus(data.status)
+    except ValueError:
+        raise HTTPException(422, 'Некорректный статус эксперта')
+    validate_expert_fields(db, data.fields)
+    validate_substitute(db, 0, data.substitute)
+    expert = Expert(user_id=user.id, full_name=user.full_name,
+                    work_position=data.work_position.strip(), subdivision=data.subdivision.strip(),
+                    fields=data.fields, status=expert_status, substitute=data.substitute,
+                    absence_from=data.absence_from, absence_to=data.absence_to, load=0)
+    db.add(expert)
+    db.flush()
+    record_audit(db, 'expert_created', admin.id, object_type='expert', object_id=expert.id,
+                 request=request, details={'user_id': user.id, 'fields': data.fields, 'status': expert.status.value})
+    db.commit()
+    return dict(id=expert.id, user_id=user.id, full_name=user.full_name,
+                work_position=expert.work_position, subdivision=expert.subdivision,
+                fields=expert.fields, status=expert.status.value, substitute=expert.substitute,
+                absence_from=expert.absence_from, absence_to=expert.absence_to, load=0)
+
+
+@app.patch('/admin/experts/{expert_id}', tags=['Admin'])
+def update_expert(expert_id: int, data: ExpertUpdate, request: Request,
+                  db: Session = Depends(get_db), admin: User = Depends(require_role('admin'))):
+    lock_admin_access(db, admin)
+    expert = db.query(Expert).filter_by(id=expert_id).with_for_update().first()
+    if not expert:
+        raise HTTPException(404, 'Профиль эксперта не найден')
+    changes = data.model_dump(exclude_unset=True, exclude={'clear_substitute', 'clear_absence'})
+    if not changes and not data.clear_substitute and not data.clear_absence:
+        raise HTTPException(422, 'Укажите изменения')
+    new_status = expert.status
+    if 'status' in changes:
+        try:
+            new_status = ExpertStatus(changes.pop('status'))
+        except ValueError:
+            raise HTTPException(422, 'Некорректный статус эксперта')
+    if 'fields' in changes:
+        validate_expert_fields(db, changes['fields'])
+    new_substitute = None if data.clear_substitute else changes.get('substitute', expert.substitute)
+    validate_substitute(db, expert.id, new_substitute)
+    if data.clear_substitute:
+        changes['substitute'] = None
+    elif 'substitute' in changes:
+        changes['substitute'] = new_substitute
+    if data.clear_absence:
+        changes['absence_from'] = None
+        changes['absence_to'] = None
+    active_assignments = db.query(FormAssignment.id).filter(
+        FormAssignment.expert_id == expert.id, FormAssignment.status == AssignmentStatus.ACTIVE).count()
+    today = date.today()
+    effective_absence_from = None if data.clear_absence else (
+        data.absence_from if data.absence_from is not None else expert.absence_from)
+    effective_absence_to = None if data.clear_absence else (
+        data.absence_to if data.absence_to is not None else expert.absence_to)
+    if (effective_absence_from and effective_absence_to
+            and effective_absence_from > effective_absence_to):
+        raise HTTPException(422, 'Дата начала отсутствия должна быть не позже даты окончания')
+    absence_active = bool(effective_absence_from and effective_absence_from <= today
+                          and (effective_absence_to is None or today <= effective_absence_to))
+    if active_assignments and (new_status != ExpertStatus.AVAILABLE or absence_active) and not new_substitute:
+        raise HTTPException(409, f'У эксперта {active_assignments} активных заявок. Назначьте замещающего')
+    before = {key: getattr(expert, key) for key in changes}
+    for key, value in changes.items():
+        setattr(expert, key, value)
+    expert.status = new_status
+    if data.clear_absence:
+        expert.absence_from = None
+        expert.absence_to = None
+    if data.absence_from is not None:
+        expert.absence_from = data.absence_from
+    if data.absence_to is not None:
+        expert.absence_to = data.absence_to
+    if expert.absence_from and expert.absence_to and expert.absence_from > expert.absence_to:
+        raise HTTPException(422, 'Дата начала отсутствия должна быть не позже даты окончания')
+    record_audit(db, 'expert_updated', admin.id, object_type='expert', object_id=expert.id,
+                 request=request, details={'before': before, 'after': {key: getattr(expert, key) for key in changes},
+                                           'status': expert.status.value})
+    db.commit()
+    db.refresh(expert)
+    return dict(id=expert.id, user_id=expert.user_id, full_name=expert.user.full_name,
+                work_position=expert.work_position, subdivision=expert.subdivision,
+                fields=expert.fields, status=expert.status.value, substitute=expert.substitute,
+                absence_from=expert.absence_from, absence_to=expert.absence_to, load=active_assignments)
+
+
+@app.get('/admin/commission-settings', tags=['Admin'])
+def admin_commission_settings(db: Session = Depends(get_db), admin: User = Depends(require_role('admin'))):
+    return [dict(route=item.route, minimum=item.minimum, quorum=item.quorum)
+            for item in db.query(CommissionSetting).order_by(CommissionSetting.route).all()]
+
+
+@app.patch('/admin/commission-settings/{route}', tags=['Admin'])
+def update_commission_settings(route: str, data: CommissionSettingUpdate, request: Request,
+                              db: Session = Depends(get_db), admin: User = Depends(require_role('admin'))):
+    lock_admin_access(db, admin)
+    if route not in ('А', 'Б'):
+        raise HTTPException(404, 'Маршрут не найден')
+    setting = db.query(CommissionSetting).filter_by(route=route).with_for_update().first()
+    if not setting:
+        raise HTTPException(404, 'Настройки маршрута не найдены')
+    before = dict(minimum=setting.minimum, quorum=setting.quorum)
+    setting.minimum = data.minimum
+    setting.quorum = data.quorum
+    record_audit(db, 'commission_settings_updated', admin.id, object_type='commission_route', object_id=route,
+                 request=request, details={'before': before, 'after': {'minimum': data.minimum, 'quorum': data.quorum}})
+    db.commit()
+    return dict(route=route, minimum=setting.minimum, quorum=setting.quorum)
+
+
+@app.get('/admin/templates', tags=['Admin'])
+def admin_templates(db: Session = Depends(get_db), admin: User = Depends(require_role('admin'))):
+    return [dict(id=item.id, code=item.code, name=item.name, content=item.content, version=item.version,
+                 is_active=item.is_active, created_by=item.created_by, created_at=item.created_at)
+            for item in db.query(DocumentTemplate).order_by(DocumentTemplate.code, DocumentTemplate.version.desc()).all()]
+
+
+@app.post('/admin/templates', status_code=201, tags=['Admin'])
+def create_template(data: DocumentTemplateCreate, request: Request, db: Session = Depends(get_db),
+                    admin: User = Depends(require_role('admin'))):
+    lock_admin_access(db, admin)
+    validate_template_content(data.code, data.content)
+    if db.query(DocumentTemplate.id).filter_by(code=data.code, is_active=True).first():
+        raise HTTPException(409, 'Активный шаблон с таким кодом уже существует; создайте новую версию')
+    version = (db.query(func.max(DocumentTemplate.version)).filter_by(code=data.code).scalar() or 0) + 1
+    item = DocumentTemplate(code=data.code, name=data.name, content=data.content,
+                            version=version, is_active=True, created_by=admin.id)
+    db.add(item)
+    db.flush()
+    record_audit(db, 'template_created', admin.id, object_type='document_template', object_id=item.id,
+                 request=request, details={'code': item.code, 'version': version})
+    db.commit()
+    return dict(id=item.id, code=item.code, name=item.name, content=item.content,
+                version=item.version, is_active=item.is_active)
+
+
+@app.put('/admin/templates/{template_id}', tags=['Admin'])
+def update_template(template_id: int, data: DocumentTemplateUpdate, request: Request,
+                    db: Session = Depends(get_db), admin: User = Depends(require_role('admin'))):
+    lock_admin_access(db, admin)
+    current = db.query(DocumentTemplate).filter_by(id=template_id, is_active=True).with_for_update().first()
+    if not current:
+        raise HTTPException(404, 'Активная версия шаблона не найдена')
+    validate_template_content(current.code, data.content)
+    current.is_active = False
+    item = DocumentTemplate(code=current.code, name=data.name, content=data.content,
+                            version=current.version + 1, is_active=True, created_by=admin.id)
+    db.add(item)
+    db.flush()
+    record_audit(db, 'template_version_created', admin.id, object_type='document_template', object_id=item.id,
+                 request=request, details={'code': item.code, 'previous_version': current.version,
+                                           'version': item.version})
+    db.commit()
+    return dict(id=item.id, code=item.code, name=item.name, content=item.content,
+                version=item.version, is_active=item.is_active)
+
+
+@app.post('/admin/templates/{template_id}/preview', tags=['Admin'])
+def preview_template(template_id: int, db: Session = Depends(get_db),
+                     admin: User = Depends(require_role('admin'))):
+    item = db.query(DocumentTemplate).filter_by(id=template_id).first()
+    if not item:
+        raise HTTPException(404, 'Шаблон не найден')
+    if item.code == 'author_certificate':
+        values = {'material_type': 'Статья', 'title': 'Тестовое название',
+                  'russian_title_line': 'Название на русском языке: Тестовое название',
+                  'authors': 'Иванов И. И. — Тестовый университет', 'print_sheets': '1.00',
+                  'language': 'en', 'publication_place': 'Тестовый журнал',
+                  'first_disclosure_line': 'Дата первого раскрытия: 01.01.2030',
+                  'publication_date_line': 'Дата публикации: 15.01.2030',
+                  'signature_block': 'Подписи авторов: Иванов И. И. __________________'}
+    elif item.code == 'final_conclusion':
+        values = {'document': 'Тестовое заключение\nНомер: DEMO-001\nРешение: тестовый пример'}
+    else:
+        values = {}
+    preview = item.content
+    for key, value in values.items():
+        preview = preview.replace('{{' + key + '}}', value)
+    import re
+    preview = re.sub(r'{{\s*[a-zA-Z0-9_]+\s*}}', '[неизвестная переменная]', preview)
+    return dict(id=item.id, code=item.code, version=item.version, preview=preview, sample_data='вымышленные данные')
+
+
 
 
 @app.patch("/admin/users/{user_id}/role", response_model=UserOut, tags=["Admin"], summary="Изменение роли пользователя (для администраторов)", responses={
@@ -294,7 +745,7 @@ def update_field(field_id: int, data: FieldUpdate, db: Session = Depends(get_db)
             "description": "Указанная роль не существует"
         }
     })
-def update_user_role(user_id: int, data: RoleUpdate, db: Session = Depends(get_db), admin: User = Depends(require_role("admin"))):
+def update_user_role(user_id: int, data: RoleUpdate, request: Request, db: Session = Depends(get_db), admin: User = Depends(require_role("admin"))):
     lock_admin_access(db, admin)
     user = db.query(User).filter(User.id == user_id).with_for_update().first()
     if not user:
@@ -306,9 +757,20 @@ def update_user_role(user_id: int, data: RoleUpdate, db: Session = Depends(get_d
 
     if role.code != "admin":
         protect_last_admin(db, user)
-    if role.code != "expert" and chair_state(db, user_id)[1]:
-        change_chair(db, user_id, admin.id, False)
+    if user.role and user.role.code == "expert" and role.code != "expert":
+        expert = db.query(Expert).filter_by(user_id=user.id).first()
+        active_count = db.query(FormAssignment.id).join(Expert, FormAssignment.expert_id == Expert.id).filter(
+            Expert.user_id == user.id, FormAssignment.status == AssignmentStatus.ACTIVE).count()
+        if active_count:
+            raise HTTPException(409, f"У эксперта {active_count} активных заявок. Сначала завершите или замените назначения")
+        if expert and chair_state(db, user_id)[1]:
+            change_chair(db, user_id, admin.id, False)
+            record_audit(db, "chair_authority_changed", admin.id, object_type="user", object_id=user_id,
+                         request=request, details={"enabled": False, "reason": "role_changed"})
+    previous_role = user.role.code if user.role else None
     user.role_id = role.id
+    record_audit(db, "user_role_changed", admin.id, object_type="user", object_id=user.id,
+                 request=request, details={"from": previous_role, "to": role.code})
     db.commit()
     db.refresh(user)
     return UserOut(id=user.id, full_name=user.full_name, email=user.email, role=role.code)
@@ -324,7 +786,7 @@ def update_user_role(user_id: int, data: RoleUpdate, db: Session = Depends(get_d
             "description": "Пользователь не найден"
         }
     })
-def update_user_status(user_id: int, data: UserStatusUpdate, db: Session = Depends(get_db), admin: User = Depends(require_role("admin"))):
+def update_user_status(user_id: int, data: UserStatusUpdate, request: Request, db: Session = Depends(get_db), admin: User = Depends(require_role("admin"))):
     lock_admin_access(db, admin)
     user = db.query(User).filter(User.id == user_id).with_for_update().first()
     if not user:
@@ -336,9 +798,19 @@ def update_user_status(user_id: int, data: UserStatusUpdate, db: Session = Depen
         raise HTTPException(status_code=400, detail="Некорректный статус")
     if new_status != UserStatus.ACTIVE:
         protect_last_admin(db, user)
+        if user.role and user.role.code == "expert":
+            active_count = db.query(FormAssignment.id).join(Expert, FormAssignment.expert_id == Expert.id).filter(
+                Expert.user_id == user.id, FormAssignment.status == AssignmentStatus.ACTIVE).count()
+            if active_count:
+                raise HTTPException(409, f"У эксперта {active_count} активных заявок. Сначала завершите или замените назначения")
     if new_status != UserStatus.ACTIVE and chair_state(db, user_id)[1]:
         change_chair(db, user_id, admin.id, False)
+        record_audit(db, "chair_authority_changed", admin.id, object_type="user", object_id=user_id,
+                     request=request, details={"enabled": False, "reason": "user_blocked"})
+    previous_status = user.status.value
     user.status = new_status
+    record_audit(db, "user_status_changed", admin.id, object_type="user", object_id=user.id,
+                 request=request, details={"from": previous_status, "to": new_status.value})
     db.commit()
     db.refresh(user)
     return UserOut(id=user.id, full_name=user.full_name, email=user.email, role=user.role.code if user.role else None)
@@ -360,6 +832,102 @@ def protect_last_admin(db, target):
         Role.code == "admin", User.status == UserStatus.ACTIVE, User.id != target.id).first()
     if not another:
         raise HTTPException(409, "Нельзя лишить систему последнего активного администратора")
+
+
+def filtered_audit_rows(db: Session, *, date_from: datetime | None = None,
+                        date_to: datetime | None = None, user_id: int | None = None,
+                        action: str | None = None, object_type: str | None = None,
+                        object_id: str | None = None, skip: int = 0, limit: int | None = 100):
+    query = db.query(AuditLog, User.full_name, User.email).outerjoin(User, AuditLog.actor_id == User.id)
+    if date_from:
+        query = query.filter(AuditLog.created_at >= date_from)
+    if date_to:
+        query = query.filter(AuditLog.created_at <= date_to)
+    if user_id:
+        query = query.filter(AuditLog.actor_id == user_id)
+    if action:
+        query = query.filter(AuditLog.action == action)
+    if object_type:
+        query = query.filter(AuditLog.object_type == object_type)
+    if object_id:
+        query = query.filter(AuditLog.object_id == object_id)
+    query = query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).offset(skip)
+    if limit is not None:
+        query = query.limit(limit)
+    return query.all()
+
+
+def audit_row(item, full_name, email):
+    return dict(id=item.id, created_at=item.created_at, actor_id=item.actor_id,
+                actor_name=full_name, actor_email=email, action=item.action,
+                object_type=item.object_type, object_id=item.object_id,
+                ip_address=item.ip_address, details=item.details)
+
+
+@app.get('/admin/audit', tags=['Admin'], summary='Неизменяемый журнал действий')
+def admin_audit(date_from: datetime | None = None, date_to: datetime | None = None,
+               user_id: int | None = Query(default=None, gt=0), action: str | None = Query(default=None, max_length=100),
+               object_type: str | None = Query(default=None, max_length=100),
+               object_id: str | None = Query(default=None, max_length=100),
+               skip: int = Query(default=0, ge=0), limit: int = Query(default=100, ge=1, le=500),
+               db: Session = Depends(get_db), admin: User = Depends(require_role('admin'))):
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(422, 'Начало периода не может быть позже окончания')
+    rows = filtered_audit_rows(db, date_from=date_from, date_to=date_to, user_id=user_id,
+                               action=action, object_type=object_type, object_id=object_id,
+                               skip=skip, limit=limit)
+    return [audit_row(*row) for row in rows]
+
+
+@app.get('/admin/audit/export', tags=['Admin'], summary='Экспорт журнала действий')
+def export_admin_audit(format: Literal['csv', 'xlsx'] = Query(default='csv'),
+                       date_from: datetime | None = None, date_to: datetime | None = None,
+                       user_id: int | None = Query(default=None, gt=0), action: str | None = None,
+                       object_type: str | None = None, object_id: str | None = None,
+                       db: Session = Depends(get_db), admin: User = Depends(require_role('admin'))):
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(422, 'Начало периода не может быть позже окончания')
+    rows = [audit_row(*row) for row in filtered_audit_rows(
+        db, date_from=date_from, date_to=date_to, user_id=user_id, action=action,
+        object_type=object_type, object_id=object_id, limit=None)]
+    columns = ('id', 'created_at', 'actor_id', 'actor_name', 'actor_email', 'action',
+               'object_type', 'object_id', 'ip_address', 'details')
+    if format == 'csv':
+        output = StringIO()
+        writer = csv.writer(output)
+        writer.writerow(columns)
+        for row in rows:
+            writer.writerow([json.dumps(row.get(key), ensure_ascii=False, default=str)
+                             if key == 'details' else row.get(key) for key in columns])
+        content = output.getvalue().encode('utf-8-sig')
+        return Response(content, media_type='text/csv; charset=utf-8',
+                        headers={'Content-Disposition': 'attachment; filename="audit-log.csv"',
+                                 'Cache-Control': 'no-store'})
+    from openpyxl import Workbook
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = 'Аудит'
+    sheet.append(columns)
+    for row in rows:
+        values = []
+        for key in columns:
+            value = row.get(key)
+            if key == 'details':
+                value = json.dumps(value, ensure_ascii=False, default=str)
+            elif key == 'created_at' and value is not None and value.tzinfo is not None:
+                value = value.astimezone(timezone.utc).replace(tzinfo=None)
+            values.append(value)
+        sheet.append(values)
+    for cell in sheet[1]:
+        cell.font = cell.font.copy(bold=True)
+    sheet.freeze_panes = 'A2'
+    sheet.auto_filter.ref = sheet.dimensions
+    output = BytesIO()
+    workbook.save(output)
+    return Response(output.getvalue(),
+                    media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                    headers={'Content-Disposition': 'attachment; filename="audit-log.xlsx"',
+                             'Cache-Control': 'no-store'})
 
 
 STATUS_LABELS = {
@@ -969,7 +1537,8 @@ def submit_form(form_id: int, data: FormSubmit, db: Session = Depends(get_db), u
 
 
 @upload_router.post('/files', status_code=201, tags=['Author'], summary='Загрузить и проверить файл заявки')
-async def upload_file(file: UploadFile = File(...), file_type: FileType = Query(..., alias='type'), db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
+async def upload_file(file: UploadFile = File(...), file_type: FileType = Query(..., alias='type'),
+                      request: Request = None, db: Session = Depends(get_db), user: User = Depends(require_role('author'))):
     if not file.filename:
         raise HTTPException(400, "Не указано имя файла")
     limit_mib = max_upload_size_mib()
@@ -981,6 +1550,9 @@ async def upload_file(file: UploadFile = File(...), file_type: FileType = Query(
     path = None
     try:
         record, path = save_stored_file(db, file.filename, file_type, content, user.id)
+        db.flush()
+        record_audit(db, "file_uploaded", user.id, object_type="file", object_id=record.id,
+                     request=request, details={"type": record.type.value, "size": record.size})
         db.commit()
         db.refresh(record)
     except Exception:
@@ -1305,6 +1877,9 @@ ROUTE_EVENTS = {"route_a": "А", "route_b": "Б"}
 
 
 def route_event(field: Field) -> str:
+    route = getattr(field, "route", None)
+    if route in ("А", "Б"):
+        return "route_a" if route == "А" else "route_b"
     name = " ".join(field.name.casefold().split())
     return "route_a" if name == "математическая робототехника" else "route_b"
 
@@ -1335,6 +1910,8 @@ def select_route(form_id: int, data: RouteSelection, db: Session = Depends(get_d
     action = route_event(field)
     if form.field_id != field.id or confirmed_route(db, form) != ROUTE_EVENTS[action]:
         form.field = field
+        form.field_name_snapshot = field.name
+        form.field_route_snapshot = field.route
         form.updated_at = datetime.now(timezone.utc)
         record_form_event(db, form, user.id, action, form.status, form.status, field.name)
         db.commit()
@@ -1404,7 +1981,7 @@ def apply_inspection(db: Session, form: Form, data: IntakeCheck | None, user: Us
         kinds = {item.type for item in files}
         if (not form.submitted_at or not cert.signed_at or not cert.scan_file_id
                 or cert.signed_by != form.author_id or cert.title.strip() != (form.title or "").strip()
-                or cert.material_type != normalize_material_type(form.type) or cert.print_sheets != form.print_sheets
+                or cert.material_type != form.type or cert.print_sheets != form.print_sheets
                 or len(files) != len(set(form.files_id or [])) or FileType.MATERIAL not in kinds
                 or (foreign and (FileType.ABSTRACT not in kinds or not (cert.russian_title or "").strip()))
                 or not all(data.marks.get(key) for key in required)):
@@ -1429,7 +2006,7 @@ def accept_form(form_id: int, data: IntakeCheck | None = None, db: Session = Dep
 
 
 @app.post('/secretary/forms/{form_id}/return', response_model=FormResponse, tags=['Secretary'], summary='Вернуть заявку автору с причиной')
-def return_form(form_id: int, data: ReturnRequest, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
+def return_form(form_id: int, data: ReturnRequest, request: Request, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
     form = load_form_query(db).filter(Form.id == form_id).with_for_update(of=Form).first()
     if form is None:
         raise HTTPException(404, "Заявка не найдена")
@@ -1449,6 +2026,10 @@ def return_form(form_id: int, data: ReturnRequest, db: Session = Depends(get_db)
     form.status = FormStatus.REJECTED
     form.updated_at = datetime.now(timezone.utc)
     record_form_event(db, form, user.id, "returned", old_status, FormStatus.REJECTED, data.reason)
+    record_audit(db, "form_returned", user.id, object_type="form", object_id=form.id,
+                 request=request, details={"from_status": old_status.value,
+                                           "to_status": FormStatus.REJECTED.value,
+                                           "reason_id": data.reason_id})
     db.commit()
     form = load_form_query(db).filter(Form.id == form_id).first()
     return serialize_form(db, form)

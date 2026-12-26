@@ -270,7 +270,7 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
     assert client.post(withdrawal, json=payload, headers=author).status_code == 409
     assert client.post(office_path + "/accept", json=inspection, headers=office).status_code == 409
     routing = office_path + "/route"
-    robot = Field(code="robot-test", name="Математическая робототехника")
+    robot = Field(code="robot-test", name="Математическая робототехника", route="А")
     disabled = Field(code="inactive-test", name="Закрыто", is_active=False)
     db.add_all([robot, disabled])
     db.commit()
