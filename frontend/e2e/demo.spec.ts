@@ -5,6 +5,7 @@ const scenarios = [
   ['author', 'testAuthor'],
   ['secretary', 'testSecretary'],
   ['expert', 'testExpert'],
+  ['expert', 'testRepeat'],
   ['chair', 'testChair'],
   ['admin', 'testAdmin'],
   ['chair-ui', 'testChairUI', false],
@@ -13,7 +14,8 @@ const scenarios = [
 ] as const;
 
 for (const [module, run, arg] of scenarios) {
-  test(arg === undefined ? module : `${module} (admin=${arg})`, async ({ page }, info) => {
+  const name = run === 'testRepeat' ? 'repeat review' : module;
+  test(arg === undefined ? name : `${name} (admin=${arg})`, async ({ page }, info) => {
     await page.goto('/');
     await expect(page.getByRole('button', { name: 'Войти', exact: true })).toBeVisible();
     const result = await page.evaluate(async ({ module, run, arg }) => {

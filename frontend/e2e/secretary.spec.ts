@@ -16,9 +16,10 @@ test('secretary queue explains next steps and supports filtered review', async (
   }
 });
 
-for (const flow of ['А', 'Б', 'direct']) {
-  const route = flow === 'direct' ? 'А' : flow;
-  test(`secretary selects a group and chair for route ${flow}`, async ({ page }) => {
+for (const flow of ['А', 'Б', 'direct', 'repeat']) {
+  const route = flow === 'direct' || flow === 'repeat' ? 'А' : flow;
+  test(flow === 'repeat' ? 'repeat review keeps the group after a conflict' : `secretary selects a group and chair for route ${flow}`, async ({ page }) => {
+    let attempts = 0;
     const minimum = route === 'А' ? 3 : 2;
     let assigned: { expert_ids: number[]; chair_id: number; event_id: number } | undefined;
     let accepted = false;
@@ -32,8 +33,10 @@ for (const flow of ['А', 'Б', 'direct']) {
       field_id: 1, field_name: route === 'А' ? 'Математическая робототехника' : 'Биология',
       type: 'article', language: 'ru', author_name: 'Автор', coauthors: [], files: [], event_id: 12, submission_id: 11 };
     const incoming = { ...form, status: 'submitted', status_label: 'На проверке',
-      group_preview: flow === 'direct' ? { route, minimum, quorum: 2, candidates } : undefined,
-      version: 1, certificate: { id: 8, version: 1, pdf_file_id: 1, docx_file_id: 2, scan_file_id: 3,
+      group_preview: ['direct','repeat'].includes(flow) ? { route, minimum, quorum: 2, candidates } : undefined,
+      repeat_group: flow === 'repeat' ? { chair_id: 101, submission_version: 1, issue: null,
+        members: candidates.map(c => ({ ...c, chair: c.id === 101 })) } : null,
+      version: flow === 'repeat' ? 2 : 1, certificate: { id: 8, version: 1, pdf_file_id: 1, docx_file_id: 2, scan_file_id: 3,
         signed_at: '2026-12-01T10:00:00Z', signed_by_name: 'Автор', all_authors_are_students: false } };
     await page.route('**/*', async handler => {
       const path = new URL(handler.request().url()).pathname;
@@ -53,8 +56,15 @@ for (const flow of ['А', 'Б', 'direct']) {
       } else if (path === '/secretary/forms/601/accept' && method === 'POST') {
         expect(handler.request().postDataJSON()).toMatchObject({ certificate_id: 8, submission_id: 11,
           marks: { word: true, scan: true, title: true, format: true, people: true, affiliation: true } });
-        accepted = true;
-        data = { ...form, active_fields: [{ id: 1, name: form.field_name }] };
+        if (flow === 'repeat') {
+          expect(handler.request().postDataJSON()).not.toHaveProperty('expert_ids');
+          if (++attempts === 1) return handler.fulfill({ status: 409, json: { detail: 'Проверьте доступность комиссии' } });
+          data = { ...form, route, status: 'under_review', status_label: 'На экспертизе',
+            assigned_group: candidates.map(c => ({ ...c, chair: c.id === 101, completed: false })) };
+        } else {
+          accepted = true;
+          data = { ...form, active_fields: [{ id: 1, name: form.field_name }] };
+        }
       } else if (path === '/secretary/forms/601/route' && method === 'POST') {
         expect(handler.request().postDataJSON()).toEqual({ field_id: 1, event_id: 12 });
         routed = true;
@@ -89,6 +99,20 @@ for (const flow of ['А', 'Б', 'direct']) {
       await page.screenshot({ path: 'test-results/group-queue.png', fullPage: true });
     }
     await page.getByRole('button', { name: /Материал для экспертной группы/ }).click();
+    if (flow === 'repeat') {
+      await expect(page.getByText('Повторная экспертиза той же комиссией')).toBeVisible();
+      await expect(page.getByLabel('Председатель группы', { exact: true })).toHaveCount(0);
+      const accept = page.getByRole('button', { name: 'Принять и передать той же комиссии' });
+      await expect(accept).toBeDisabled();
+      for (const check of (await page.locator('#intake-check input[type=checkbox]').all()).slice(0,6)) await check.check();
+      await accept.click();
+      await expect(page.getByText('Проверьте доступность комиссии')).toBeVisible();
+      await expect(accept).toBeEnabled();
+      await accept.click();
+      await expect(page.locator('.group-member')).toHaveCount(3);
+      expect(attempts).toBe(2);
+      return;
+    }
     if (flow === 'direct') {
       const start = page.getByRole('button', { name: 'Принять и назначить группу' });
       for (const c of candidates) await page.getByRole('checkbox', { name: new RegExp(c.name) }).check();

@@ -49,7 +49,7 @@ def current_edition(db, fid):
 
 def commission(db, fid):
     team = db.execute(text("""
-        SELECT c.quorum, c.minimum, c.route, a.user_id AS chair, c.chair_authority_id AS grant_id
+        SELECT c.quorum, c.minimum, c.route, c.submission_version, a.user_id AS chair, c.chair_authority_id AS grant_id
         FROM form_commissions c JOIN chair_authority_events a ON a.id=c.chair_authority_id
         WHERE c.form_id=:fid AND c.submission_version=coalesce((
             SELECT max(version) FROM form_submissions WHERE form_id=:fid
@@ -64,9 +64,9 @@ def commission(db, fid):
         LEFT JOIN users u ON u.id=e.user_id LEFT JOIN roles ON roles.id=u.role_id
         LEFT JOIN opinion_records r ON r.assignment_id=f.id AND r.form_id=f.form_id
              AND r.actor_id=e.user_id AND r.confirmed
-        WHERE f.form_id=:fid AND f.status IN ('completed','active')
+        WHERE f.form_id=:fid AND f.status IN ('completed','active') AND f.submission_version=:version
         ORDER BY f.id
-    """), {"fid": fid}).mappings().all()
+    """), {"fid": fid, "version": team.submission_version}).mappings().all()
     ids = {m.user_id for m in members}
     if (len(ids) != len(members) or team.chair not in ids or len(ids) < max(team.minimum, team.quorum)
             or any(not m.eligible or m.status != "completed" or not m.opinion for m in members)):
@@ -128,6 +128,17 @@ def member_ids(edition):
     return {m["user_id"] for m in edition["document"]["members"]}
 
 
+def previous_opinions(db: Session, form_id: int, actor_id: int | None = None):
+    rows = db.execute(text("""
+        SELECT a.submission_version, o.version, o.recorded_at, o.opinion
+        FROM form_assignments a JOIN opinion_records o ON o.assignment_id=a.id AND o.form_id=a.form_id
+        WHERE a.form_id=:fid AND a.status='replaced' AND o.confirmed
+        AND (CAST(:actor AS bigint) IS NULL OR o.actor_id=:actor)
+        ORDER BY a.submission_version DESC, a.id
+    """), dict(fid=form_id, actor=actor_id)).mappings()
+    return [dict(row) for row in rows]
+
+
 @router.get("/expert/conclusions")
 def inbox(db: Session = Depends(get_db), user: User = Depends(require_role("expert"))):
     ids = db.execute(text("""
@@ -140,7 +151,10 @@ def inbox(db: Session = Depends(get_db), user: User = Depends(require_role("expe
     for fid in ids:
         edition = current_edition(db, fid)
         if edition and user.id in member_ids(edition):
-            result.append(dict(edition, form_id=fid, viewer=user.id))
+            previous = []
+            if edition["document"]["chair"] == user.id:
+                previous = previous_opinions(db, fid)
+            result.append(dict(edition, form_id=fid, viewer=user.id, previous_opinions=previous))
     return result
 
 
@@ -169,7 +183,10 @@ def act(fid: int, data: Action, db: Session = Depends(get_db), user: User = Depe
         raise HTTPException(409, "Подтверждение остановлено")
     # Admin role changes and chair revocations lock these same account rows.
     db.query(User).filter(User.id.in_(member_ids(edition))).order_by(User.id).with_for_update(read=True).all()
-    if any(doc[k] != v for k, v in commission(db, fid).items()):
+    current = commission(db, fid)
+    if "submission_version" not in doc:  # pre-cycle registered editions
+        current.pop("submission_version")
+    if any(doc[k] != v for k, v in current.items()):
         raise HTTPException(409, "Состав комиссии или мнения изменились")
     if approve:
         grant = db.execute(text("""

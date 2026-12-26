@@ -36,10 +36,11 @@ function card(row: SecretaryCard) {
   return form;
 }
 
-export async function createConclusionDraft(id: number, content: string) {
+export async function createConclusionDraft(id: number, content: string, eventId: number | undefined) {
+  if (!eventId) throw Error('Обновите заявку и проверьте мнения');
   if (!content.trim()) throw Error('Введите текст заключения');
   const draft = await apiRequest<{ id: number; form_id: number; version: number; status: string }>(
-    `/secretary/forms/${id}/conclusion`, { method: 'POST', body: JSON.stringify({ content }) });
+    `/secretary/forms/${id}/conclusion`, { method: 'POST', body: JSON.stringify({ content, event_id: eventId }) });
   if (draft.form_id !== id || draft.status !== 'draft' || !Number.isInteger(draft.version))
     throw Error('Не удалось подтвердить сохранение черновика. Уточните результат перед повтором.');
   return draft.version;
@@ -102,11 +103,9 @@ export const secretaryReal: SecretaryApi = {
     if (cmd.kind === 'return') {
       const reason = [cmd.reason.trim(), cmd.note.trim()].filter(Boolean).join(' — ');
       if (reason.trim().length < 3 || reason.length > 4000) throw Error('Причина должна содержать от 3 до 4000 символов');
-      const current = await secretaryReal.get(id);
-      if (!['submitted','values_check','accepted','awaiting_approvement'].includes(current.status) || current.edition)
-        throw Error('Недопустимый статус возврата');
+      if (!cmd.eventId) throw Error('Обновите карточку перед возвратом');
       const result = await apiRequest<Form>('/secretary/forms/' + id + '/return', {
-        method: 'POST', body: JSON.stringify({ reason }),
+        method: 'POST', body: JSON.stringify({ reason, event_id: cmd.eventId, share_documents: !!cmd.shareDocuments }),
       });
       if (result.id !== id || result.status !== 'rejected') throw Error('Сервер не подтвердил возврат');
       return adaptForm(result);

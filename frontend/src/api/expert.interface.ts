@@ -64,7 +64,7 @@ export type ExpertCommand =
   | { kind: 'final'; version: number; agree: boolean; reason: string };
 
 export type AssignmentRow = Pick<Assignment, 'id' | 'notice' | 'isChair' | 'final'> & {
-  form: Pick<Form, 'id' | 'title' | 'author_name' | 'publication_date' | 'first_disclosure_date' | 'status' | 'status_label'>;
+  form: Pick<Form, 'id' | 'title' | 'author_name' | 'publication_date' | 'first_disclosure_date' | 'status' | 'status_label' | 'version'>;
 };
 
 export interface ExpertApi {

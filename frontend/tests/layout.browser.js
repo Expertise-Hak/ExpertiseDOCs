@@ -26,8 +26,9 @@ export async function testLayout() {
     frame.style.width = width+'px';
     frame.style.height = height+'px';
     frame.style.zoom = zoom;
-    await pause();
-    assert(frame.contentWindow.innerWidth===width,'viewport '+width);
+    await until(() => frame.contentWindow.innerWidth === width && frame.contentWindow.innerHeight === height,
+      'viewport ' + width + '×' + height);
+    await new Promise(resolve => frame.contentWindow.requestAnimationFrame(resolve));
   }
   async function open(who,selector) {
     await size(sizes[1]);

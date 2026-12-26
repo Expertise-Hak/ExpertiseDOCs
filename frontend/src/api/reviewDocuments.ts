@@ -40,7 +40,8 @@ export function reviewDocuments(item: Assignment, doc: Attachment, user: User) {
   };
 }
 
-export function downloadReturnedDocument(form: number, id: string) {
-  return apiRequest<Blob>(`/forms/${form}/returned-documents/${encodeURIComponent(id)}`,
+export function downloadReturnedDocument(form: number, id: string, preview = false) {
+  const path = preview ? `/secretary/forms/${form}/review-documents` : `/forms/${form}/returned-documents`;
+  return apiRequest<Blob>(`${path}/${encodeURIComponent(id)}`,
     { headers: { Accept: 'application/octet-stream' }, cache: 'no-store' });
 }
