@@ -11,6 +11,36 @@ import { apiRequest, USE_MOCK } from '../api/client';
 
 const ReviewEditor = lazy(() => import('./ReviewEditor'));
 
+function ExternalResultPreview({ formId, fileId, version }: { formId: number; fileId: number; version: number }) {
+  const [attempt, retry] = useState(0);
+  const [result, setResult] = useState<{ url: string; name: string }>();
+  const [error, fail] = useState('');
+  useEffect(() => {
+    let active = true;
+    let url = '';
+    setResult(undefined);
+    fail('');
+    apiRequest<Blob>(`/forms/${formId}/external-result`, {
+      headers: { Accept: 'application/octet-stream' }, cache: 'no-store',
+    }).then(async blob => {
+      if (!blob.size || !(await blob.slice(0, 8).text()).startsWith('%PDF-')) throw Error('Ответ не является читаемым PDF');
+      if (!active) return;
+      const name = blob instanceof File && blob.name ? blob.name : `Внешний ответ v${version}.pdf`;
+      url = URL.createObjectURL(blob.slice(0, blob.size, 'application/pdf'));
+      setResult({ url, name });
+    }).catch(e => { if (active) fail(e instanceof Error ? e.message : 'Не удалось открыть внешний ответ'); });
+    return () => { active = false; if (url) URL.revokeObjectURL(url); };
+  }, [formId, fileId, version, attempt]);
+  return <section className="request-card">
+    <h3>Внешнее заключение · подача v{version}</h3>
+    {error && <p role="alert" className="error">{error}
+      <button type="button" className="back-button" onClick={() => retry(value => value + 1)}>Повторить просмотр</button>
+    </p>}
+    {!result && !error && <p role="status">Загружаем внешний ответ…</p>}
+    {result && <iframe className="expert-pdf" title={result.name} src={result.url + '#toolbar=0'} />}
+  </section>;
+}
+
 interface DocumentProps {
   id: number;
   doc: Attachment;
@@ -160,12 +190,16 @@ export function DocumentPreview({ item, documentVersions, onSaved }: {
   const { user } = useAuth();
   const [selected, select] = useState<number>();
   const [editing, setEditing] = useState(false);
+  const externalResult = [...(item.form.external_review ?? [])].reverse().find(event =>
+    event.stage === 'result' && event.file_id && event.submission_version === item.form.version);
   const doc = item.documents.find(d => d.id === selected);
   const material = user?.role === 'expert' && item.form.status === 'under_review' && !item.signed
     && doc?.type === 'material' && (!USE_MOCK || /\.pdf$/i.test(doc.name));
   return <section className="request-card">
     <h2>Материалы</h2>
     {item.externalResult && <p>Внешний ответ — {item.externalResult}</p>}
+    {!USE_MOCK && user?.role === 'expert' && item.form.status === 'under_review' && externalResult?.file_id &&
+      <ExternalResultPreview formId={item.form.id} fileId={externalResult.file_id} version={externalResult.submission_version} />}
     {!item.documents.length && <p>Документы не приложены.</p>}
     {item.documents.map(d => <button key={d.id} className="back-button" aria-pressed={selected === d.id}
       onClick={() => { setEditing(false); select(d.id); }}>{d.label} · {d.name}{fileSize(d.size)}

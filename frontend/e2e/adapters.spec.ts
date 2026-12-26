@@ -76,3 +76,34 @@ test('expert confirms each current PDF version and specifies missing information
   expect(submitted).toMatchObject({ decision: 'Ж', missing: 'Описание методики', document_versions: versions,
     document_confirmed: true, confirmed: true, submit: true });
 });
+
+test('expert can preview the external response in the current review round', async ({ page }) => {
+  const form = { id: 8, title: 'Повторная экспертиза', status: 'under_review', coauthors: [], files: [], version: 2,
+    external_review: [{ stage: 'result', note: 'Ответ получен', recipient: 'ЦИСПТ', reference: 'СЗ-9',
+      created_at: '2026-12-26T09:00:00Z', file_id: 75, submission_version: 2 }] };
+  let read = false;
+  await page.route('**/*', async route => {
+    const path = new URL(route.request().url()).pathname;
+    let json: unknown;
+    if (path === '/login') json = { access_token: 'fixture', refresh_token: 'fixture', token_type: 'bearer' };
+    else if (path === '/me') json = { id: 7, full_name: 'Эксперт', email: 'expert@example.test', role: 'expert' };
+    else if (path === '/expert/assignments') json = [{ assignment_id: 3, form_id: 8, title: form.title,
+      author_name: 'Автор', review_status: 'submitted', is_chair: false, submission_version: 2 }];
+    else if (path === '/expert/conclusions') json = [];
+    else if (path === '/expert/assignments/3') json = { assignment_id: 3, form, document_versions: {} };
+    else if (path === '/forms/8/external-result') {
+      read = true;
+      await route.fulfill({ status: 200, contentType: 'application/pdf', body: '%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF' });
+      return;
+    } else return route.continue();
+    await route.fulfill({ json });
+  });
+  await page.goto('/');
+  await page.locator('#email').fill('expert@example.test');
+  await page.locator('#password').fill('fixture');
+  await page.getByRole('button', { name: 'Войти', exact: true }).click();
+  await page.getByRole('button', { name: /Повторная экспертиза/ }).click();
+  await expect(page.getByRole('heading', { name: 'Внешнее заключение · подача v2' })).toBeVisible();
+  await expect(page.getByTitle('Внешний ответ v2.pdf')).toBeVisible();
+  expect(read).toBe(true);
+});
