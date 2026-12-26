@@ -179,6 +179,136 @@ def previous_opinions(db: Session, form_id: int, actor_id: int | None = None):
     return [dict(row) for row in rows]
 
 
+def chair_commission_rows(db: Session, user_id: int):
+    return db.execute(text("""
+        SELECT f.id AS form_id, f.title, f.status::text AS status, c.route, c.minimum,
+               c.quorum, c.submission_version, authority.user_id AS chair_id,
+               authority.id AS grant_id
+        FROM form_commissions c
+        JOIN forms f ON f.id=c.form_id
+        JOIN chair_authority_events authority ON authority.id=c.chair_authority_id
+        JOIN LATERAL (
+            SELECT id, enabled FROM chair_authority_events
+            WHERE user_id=authority.user_id ORDER BY id DESC LIMIT 1
+        ) current_authority ON true
+        WHERE authority.user_id=:uid AND authority.enabled AND current_authority.enabled
+          AND current_authority.id=authority.id
+          AND f.deleted_at IS NULL
+          AND f.status IN ('under_review', 'awaiting_approvement')
+          AND c.submission_version=coalesce((
+              SELECT max(version) FROM form_submissions WHERE form_id=f.id
+          ), 0)
+        ORDER BY f.updated_at DESC, f.id DESC
+    """), {"uid": user_id}).mappings().all()
+
+
+def chair_commission_detail(db: Session, row):
+    members = db.execute(text("""
+        SELECT e.id AS expert_id, e.user_id, u.full_name, a.status::text AS status,
+               o.version AS opinion_version, o.recorded_at, o.opinion
+        FROM form_assignments a
+        JOIN experts e ON e.id=a.expert_id
+        JOIN users u ON u.id=e.user_id
+        LEFT JOIN LATERAL (
+            SELECT version, recorded_at, opinion FROM opinion_records
+            WHERE assignment_id=a.id AND form_id=a.form_id AND confirmed
+            ORDER BY version DESC LIMIT 1
+        ) o ON true
+        WHERE a.form_id=:fid AND a.submission_version=:version
+          AND a.status IN ('active', 'completed')
+        ORDER BY u.full_name, e.id
+    """), {"fid": row["form_id"], "version": row["submission_version"]}).mappings().all()
+
+    unique_members = {member["user_id"]: member for member in members}
+    signed = {member["user_id"]: member for member in members if member["opinion"] is not None}
+    decisions = {member["opinion"].get("decision") for member in signed.values()}
+    restrictions = {
+        tuple(sorted(set(member["opinion"].get("wording", {})) - {"А", "Б"}))
+        for member in signed.values()
+    }
+    unresolved = (
+        len(decisions) > 1 or len(restrictions) > 1
+        or any(set(member["opinion"].get("wording", {})).intersection({"Д", "Ж"})
+               for member in signed.values())
+    )
+    duplicate_members = len(unique_members) != len(members)
+    quorum_met = len(signed) >= row["quorum"]
+    minimum_met = len(unique_members) >= row["minimum"]
+    all_opinions_submitted = bool(unique_members) and len(signed) == len(unique_members) and not duplicate_members
+    edition = current_edition(db, row["form_id"])
+    marks = edition["marks"] if edition else []
+    agreements = {mark["actor_id"] for mark in marks if mark["action"] == "agree"}
+    disagreements = [mark for mark in marks if mark["action"] == "disagree"]
+    issue = None
+    if duplicate_members:
+        issue = "В составе комиссии обнаружены повторяющиеся эксперты"
+    elif not minimum_met:
+        issue = f"Недостаточный состав комиссии: {len(unique_members)} из {row['minimum']}"
+    elif not quorum_met:
+        issue = f"Недостаточно подписанных мнений для кворума: {len(signed)} из {row['quorum']}"
+    elif not all_opinions_submitted:
+        issue = "Ожидаются подписанные мнения всех назначенных экспертов"
+    elif unresolved:
+        issue = "Есть нерешённые разногласия или требуется дополнительная экспертиза"
+    elif disagreements:
+        issue = "Есть несогласие с итоговым заключением"
+    elif not edition:
+        issue = "Итоговое заключение ещё не зарегистрировано секретарём"
+    elif agreements != {member["user_id"] for member in members}:
+        issue = "Ожидаются подтверждения членов комиссии"
+
+    external = db.execute(text("""
+        SELECT stage, note, recipient, reference, created_at
+        FROM external_review_events
+        WHERE form_id=:fid AND submission_version=:version
+        ORDER BY id DESC LIMIT 1
+    """), {"fid": row["form_id"], "version": row["submission_version"]}).mappings().first()
+    can_approve = bool(
+        row["status"] == FormStatus.AWAITING_APPROVEMENT.value and edition and not issue
+    )
+    return {
+        "form_id": row["form_id"],
+        "title": row["title"],
+        "status": row["status"],
+        "route": row["route"],
+        "submission_version": row["submission_version"],
+        "chair_id": row["chair_id"],
+        "minimum": row["minimum"],
+        "quorum": row["quorum"],
+        "assigned_count": len(unique_members),
+        "signed_opinions": len(signed),
+        "minimum_met": minimum_met,
+        "quorum_met": quorum_met,
+        "all_opinions_submitted": all_opinions_submitted,
+        "unresolved_disagreements": unresolved or bool(disagreements),
+        "decisions": sorted(item for item in decisions if item),
+        "agreements": len(agreements),
+        "disagreements": len(disagreements),
+        "external_review": dict(external) if external else None,
+        "can_approve": can_approve,
+        "issue": issue,
+        "members": [
+            {
+                "expert_id": member["expert_id"],
+                "user_id": member["user_id"],
+                "full_name": member["full_name"],
+                "status": member["status"],
+                "opinion_version": member["opinion_version"],
+                "recorded_at": member["recorded_at"],
+                "opinion": member["opinion"],
+                "signed": member["opinion"] is not None,
+            }
+            for member in members
+        ],
+        "conclusion": edition,
+    }
+
+
+@router.get("/expert/chair-commissions")
+def chair_commissions(db: Session = Depends(get_db), user: User = Depends(require_role("expert"))):
+    return [chair_commission_detail(db, row) for row in chair_commission_rows(db, user.id)]
+
+
 @router.get("/expert/conclusions")
 def inbox(db: Session = Depends(get_db), user: User = Depends(require_role("expert"))):
     ids = db.execute(text("""
