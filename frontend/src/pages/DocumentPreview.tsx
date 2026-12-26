@@ -1,10 +1,15 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { useAuth } from '../auth/AuthContext';
+import { reviewDocuments } from '../api/reviewDocuments';
+import type { User } from '../types';
 import { expertApi } from '../api/expert';
 import type { Assignment, Attachment } from '../api/expert.interface';
 import { wordText } from '../api/wordPreview';
 import { checkFile } from '../api/authorRules';
 import { downloadBlob, fileSize } from '../api/download';
 import { USE_MOCK } from '../api/client';
+
+const ReviewEditor = lazy(() => import('./ReviewEditor'));
 
 interface DocumentProps {
   id: number;
@@ -74,34 +79,67 @@ function Download({ id, doc, load }: DocumentProps) {
   </>;
 }
 
-export function DocumentActions(props: DocumentProps) {
-  const [open, setOpen] = useState(false);
+export function DocumentActions({ previewLoad, ...props }: DocumentProps & { previewLoad?: DocumentProps['load'] }) {
+  const [open, setOpen] = useState<'original' | 'prepared'>();
   const { doc } = props;
   return <div className="document-list">
     <span>{doc.label} · {doc.name}{fileSize(doc.size)}</span>
     <div className="request-actions">
-      <button type="button" className="back-button" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {open ? 'Закрыть просмотр' : 'Просмотреть'}
+      <button type="button" className="back-button" aria-expanded={open === 'original'}
+        onClick={() => setOpen(open === 'original' ? undefined : 'original')}>
+        {open === 'original' ? 'Закрыть просмотр' : 'Просмотреть'}
       </button>
+      {previewLoad && !/\.pdf$/i.test(doc.name) &&
+        <button type="button" className="back-button" aria-expanded={open === 'prepared'}
+          onClick={() => setOpen(open === 'prepared' ? undefined : 'prepared')}>
+          {open === 'prepared' ? 'Закрыть PDF' : 'PDF для экспертизы'}
+        </button>}
       <Download {...props} />
     </div>
-    {open && <Preview {...props} />}
+    {open === 'original' && <Preview {...props} />}
+    {open === 'prepared' && previewLoad && <Preview {...props} load={previewLoad}
+      doc={{ ...doc, name: doc.name.replace(/\.[^.]+$/, '') + '.pdf' }} />}
   </div>;
 }
 
-export function DocumentPreview({ item }: { item: Assignment }) {
+function ReviewMaterialPreview({ item, doc, user, version }: {
+  item: Assignment;
+  doc: Attachment;
+  user: User;
+  version?: number;
+}) {
+  const load = useCallback(() => reviewDocuments(item, doc, user).pdf(), [item, doc, user]);
+  return <Preview key={version ?? 0} id={item.id} load={load}
+    doc={{ ...doc, name: doc.name.replace(/\.[^.]+$/, '') + '.pdf' }} />;
+}
+
+export function DocumentPreview({ item, documentVersions, onSaved }: {
+  item: Assignment;
+  documentVersions: Record<number, number>;
+  onSaved: (fileId: number, version: number) => void;
+}) {
+  const { user } = useAuth();
   const [selected, select] = useState<number>();
+  const [editing, setEditing] = useState(false);
   const doc = item.documents.find(d => d.id === selected);
+  const material = user?.role === 'expert' && item.form.status === 'under_review' && !item.signed
+    && doc?.type === 'material' && (!USE_MOCK || /\.pdf$/i.test(doc.name));
   return <section className="request-card">
     <h2>Материалы</h2>
     {item.externalResult && <p>Внешний ответ — {item.externalResult}</p>}
     {!item.documents.length && <p>Документы не приложены.</p>}
     {item.documents.map(d => <button key={d.id} className="back-button" aria-pressed={selected === d.id}
-      onClick={() => select(d.id)}>{d.label} · {d.name}{fileSize(d.size)}</button>)}
+      onClick={() => { setEditing(false); select(d.id); }}>{d.label} · {d.name}{fileSize(d.size)}</button>)}
     {doc && <><strong>{doc.name}</strong>
-      <Preview key={doc.id} id={item.id} doc={doc} load={expertApi.preview} />
+      {material && <button type="button" className="new-request-button" onClick={() => setEditing(true)}>Открыть редактор</button>}
+      {material && user ? <ReviewMaterialPreview key={doc.id} item={item} doc={doc} user={user}
+        version={documentVersions[doc.id]} /> : <Preview key={doc.id} id={item.id} doc={doc} load={expertApi.preview} />}
       {!USE_MOCK && <Download key={'download-' + doc.id} id={item.id} doc={doc} load={expertApi.preview} />}
-      <button className="back-button" onClick={() => select(undefined)}>Закрыть просмотр</button></>}
+      <button className="back-button" onClick={() => { setEditing(false); select(undefined); }}>Закрыть просмотр</button></>}
+    {editing && material && doc && user && <Suspense fallback={<p role="status">Загружаем редактор…</p>}>
+      <ReviewEditor key={user.id + ':' + doc.id} item={item} doc={doc} expert={user} onClose={() => setEditing(false)}
+        onSaved={version => onSaved(doc.id, version)} />
+    </Suspense>}
     <div className="certificate-actions">
       <a target="_blank" rel="noreferrer" href="https://www.hse.ru/exportcontrol/spiski">Списки контролируемых товаров и технологий</a>
       <a target="_blank" rel="noreferrer" href="https://ecguide.ru/">ecguide.ru</a>

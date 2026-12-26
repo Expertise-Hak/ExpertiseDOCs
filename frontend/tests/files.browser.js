@@ -55,8 +55,9 @@ export async function testFiles() {
   const pdf = new File(['%PDF-1.4\n%%EOF'], 'Скан подписей.pdf', {type:'application/pdf'});
   const data = new Map(), files = new Map();
   let card, certificate, uploads = 0, patches = 0, scans = 0, downloads = 0;
-  let failPatch = true, lostResponse = false, failRead = false, role = 'author';
-  let submissions = 0;
+  let lostResponse = false, failRead = false, role = 'author';
+  let submissions = 0, taskPosts = 0;
+  const tasks = new Map();
   const json = (v,status = 200) => Response.json(v, {status});
   let respond = async (path, init) => {
     if (path === '/login') return json({access_token:'fixture',refresh_token:'fixture-refresh',token_type:'bearer'});
@@ -67,19 +68,40 @@ export async function testFiles() {
     if (path === '/forms' && init.method === 'POST') {
       const draft = JSON.parse(init.body);
       card = {...draft, id:8, author_id:1, author_name:'Тест', status:'draft', field_name:draft.field, field_id:1,
-        files:[], created_at:new Date().toISOString(), updated_at:new Date().toISOString()};
+        files:[], revision:1, created_at:new Date().toISOString(), updated_at:new Date().toISOString()};
       return json(card,201);
     }
     if (path === '/forms/8') {
       if (init.method === 'PATCH') {
         const {file_ids} = JSON.parse(init.body);
         patches++;
-        if (failPatch) { failPatch = false; return json({},503); }
         check(file_ids.every(id => files.has(id)) && new Set(file_ids).size === file_ids.length, 'linked IDs');
         card.files = file_ids.map(id => files.get(id));
         if (lostResponse) { lostResponse = false; throw Error('connection lost'); }
       }
       return json(card);
+    }
+    if (path === '/forms/8/material-uploads') {
+      if (init.method === 'GET') return json(null);
+      check(init.method === 'POST' && init.body instanceof FormData &&
+        !init.headers.has('Content-Type') && init.body.get('revision') === '1', 'background multipart');
+      const id = init.body.get('request_id');
+      const task = { id, form_id:8, state:'queued', file:null };
+      tasks.set(id, { task, blob:init.body.get('file'), reject:++taskPosts === 1, poll:0 });
+      return json(task,202);
+    }
+    if (path.startsWith('/forms/8/material-uploads/')) {
+      const queued = tasks.get(path.split('/').at(-1));
+      if (++queued.poll === 1) return json({...queued.task, state:'processing',stage:'conversion'});
+      if (queued.reject) return json({...queued.task, state:'failed', stage:'conversion',
+        error:{stage:'conversion',code:'conversion_failed',message:'Mock converter failure'}});
+      const blob = queued.blob;
+      const item = {id:++uploads, name:blob.name, type:'material', size:blob.size, checksum:'fixture'};
+      check(card.files.length === 0, 'attachment stays unpublished while pending');
+      card.files = [item];
+      data.set(item.id,blob);
+      files.set(item.id,item);
+      return json({...queued.task, state:'succeeded', stage:'attachment', file:item});
     }
     if (path.startsWith('/files?type=')) {
       check(init.method === 'POST' && !init.headers.has('Content-Type') && init.body instanceof FormData, 'multipart');
@@ -152,21 +174,25 @@ export async function testFiles() {
     await expect('Комплект документов');
     check(![...document.querySelectorAll('nav button')].some(b=>b.textContent.includes('Авторская справка')), 'no duplicate navigation');
     await click('Далее');
-    await expect('Загрузите материал Word');
+    await expect('Загрузите материал для экспертизы');
     check(one('.review-confirm input').disabled && one('.wizard-footer .new-request-button').disabled &&
       one('.request-review').textContent.includes('Загрузите скан') && !submissions, 'incomplete review blocked');
     await click('Изменить документы');
     await expect('Комплект документов');
     choose(new File(['invalid'],'bad.docx'));
-    await expect('Проверьте содержимое файла Word');
-    check(!uploads, 'invalid file rejected locally');
+    await expect('Попробуйте изменить расширение файла');
+    check(!taskPosts, 'invalid file rejected locally');
+    choose(word);
+    await expect('Загрузка и подготовка PDF');
+    await until(()=>one('progress'),'indeterminate upload progress');
+    check(card.files.length === 0, 'no pending attachment');
+    await expect('Попробуйте изменить расширение файла');
+    check(!uploads && !patches && !card.files.length, 'failed job is atomic');
     choose(word);
     choose(word);
-    await expect('Повторить привязку');
-    check(!card.files.length && uploads === 1 && patches === 1, 'no false success, no duplicate upload');
-    await click('Повторить привязку');
+    await until(()=>card.files[0]?.id === 1 && !one('progress'), 'background upload attached');
     await expect(word.name);
-    check(card.files[0].id === 1 && uploads === 1, 'retry links existing id');
+    check(taskPosts === 2 && uploads === 1 && patches === 0, 'one completed task, no client attachment PATCH');
     await click('Просмотреть');
     await until(()=>one('.word-preview'),'author Word preview');
     await click('Закрыть просмотр');
@@ -231,7 +257,8 @@ export async function testFiles() {
     await rejected(()=>checkFile(new File([], 'файл.pdf'),'certificate_scan'),/непустой/);
     await rejected(()=>checkFile(new File([new Uint8Array(30*1024*1024+1)],'large.pdf'),'abstract'),/30 МБ/);
     await rejected(()=>checkFile(new File(['%PDF-1.4'],'wrong.png'),'research'),/содержимое/);
-    await rejected(()=>checkFile(new File(['%PDF-1.4'],'wrong.pdf'),'material'),/Word/);
+    await checkFile(new File(['%PDF-1.4'],'material.pdf'),'material');
+    await rejected(()=>checkFile(new File(['wrong'],'wrong.pdf'),'material'),/PDF/);
     for (const [status,pattern] of [[400,/имя/],[403,/доступа/],[404,/не найдены/],[413,/Размер/],[415,/формат/],
       [422,/содержимое/],[500,/сервера/],[502,/хранилища/],[503,/недоступен/]]) {
       respond = () => json({},status);

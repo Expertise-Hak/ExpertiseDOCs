@@ -110,7 +110,7 @@ export function detailsError(d: FormDraft, submitted = false) {
 
 function packageIssues(f: Form) {
   const issues: string[] = [];
-  if (!f.files.some(x => x.type === 'material')) issues.push('Загрузите материал Word');
+  if (!f.files.some(x => x.type === 'material')) issues.push('Загрузите материал для экспертизы (Word DOCX, ODT, PDF или RTF)');
   if (f.language !== 'ru' && !f.files.some(x => x.type === 'abstract')) issues.push('Приложите русский реферат');
   const cert = currentCertificate(f);
   if (!cert) issues.push('Сформируйте актуальную авторскую справку');
@@ -159,11 +159,16 @@ export async function checkFile(file: File, kind: UploadKind | 'research' | 'the
   if (kind === 'theses' && ext !== 'doc' && ext !== 'docx' && ext !== 'pdf')
     throw Error('Выберите DOC, DOCX или PDF');
   // FastAPI checks extension and content, not the browser-provided MIME.
-  const data = new Uint8Array(await file.slice(0, ext === 'docx' ? file.size : 8).arrayBuffer());
+  const data = new Uint8Array(await file.slice(0, ext === 'docx' || ext === 'odt' ? file.size : 8).arrayBuffer());
   const starts = (...bytes: number[]) => bytes.every((b, i) => data[i] === b);
+  if (kind === 'material') {
+    if (ext === 'pdf' && starts(37,80,68,70,45)) return;
+    if (ext === 'rtf' && starts(123,92,114,116,102)) return;
+    if (ext !== 'docx' && ext !== 'odt') throw Error('Выберите DOCX, ODT, PDF или RTF');
+  }
   if (kind === 'material' || ((kind === 'research' || kind === 'theses') && (ext === 'doc' || ext === 'docx'))) {
     if (ext === 'doc' && starts(208,207,17,224,161,177,26,225)) return;
-    if (ext === 'docx' && starts(80,75,3,4)) {
+    if ((ext === 'docx' || ext === 'odt') && starts(80,75,3,4)) {
       // Inspect ZIP central directory names without decompressing the document.
       const view = new DataView(data.buffer);
       for (let end = data.length - 22; end >= Math.max(0, data.length - 65557); end--) {
@@ -175,11 +180,12 @@ export async function checkFile(file: File, kind: UploadKind | 'research' | 'the
           names.add(new TextDecoder().decode(data.subarray(pos + 46, pos + 46 + length)));
           pos += 46 + length + view.getUint16(pos + 30, true) + view.getUint16(pos + 32, true);
         }
-        if (names.has('word/document.xml') && names.has('[Content_Types].xml')) return;
+        if (ext === 'docx' && names.has('word/document.xml') && names.has('[Content_Types].xml')) return;
+        if (ext === 'odt' && names.has('content.xml') && names.has('mimetype')) return;
         break;
       }
     }
-    throw Error('Проверьте содержимое файла Word (.doc или .docx)');
+    throw Error(ext === 'odt' ? 'Проверьте содержимое файла OpenDocument (ODT)' : 'Проверьте содержимое файла Word');
   }
   if (ext === 'pdf' && starts(37,80,68,70,45)) return;
   if (ext === 'png' && starts(137,80,78,71,13,10,26,10)) return;

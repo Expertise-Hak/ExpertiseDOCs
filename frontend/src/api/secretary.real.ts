@@ -103,7 +103,8 @@ export const secretaryReal: SecretaryApi = {
       const reason = [cmd.reason.trim(), cmd.note.trim()].filter(Boolean).join(' — ');
       if (reason.trim().length < 3 || reason.length > 4000) throw Error('Причина должна содержать от 3 до 4000 символов');
       const current = await secretaryReal.get(id);
-      if (!['submitted','values_check','accepted'].includes(current.status)) throw Error('Недопустимый статус возврата');
+      if (!['submitted','values_check','accepted','awaiting_approvement'].includes(current.status) || current.edition)
+        throw Error('Недопустимый статус возврата');
       const result = await apiRequest<Form>('/secretary/forms/' + id + '/return', {
         method: 'POST', body: JSON.stringify({ reason }),
       });

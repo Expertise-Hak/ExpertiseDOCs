@@ -1,9 +1,9 @@
 import { draftError, allStudents, checkFile, editable } from './authorRules';
-import { apiRequest } from './client';
+import { ApiError, apiRequest } from './client';
 import { downloadDocument, fileRequest, PendingAttachment, uploadDocument, uploadScan, validFileId } from './files.real';
 import type { DocumentKind } from './files.real';
 import type { FormsApi } from './forms.interface';
-import type { Certificate, Field, Form, FormDraft, FormReturn } from '../types';
+import type { Certificate, Field, Form, FormDraft, FormFile, FormReturn } from '../types';
 
 // AuthorCertificateResponse in backend/app/schemes.py.
 interface WireCertificate {
@@ -119,7 +119,7 @@ export const formsApiReal: FormsApi = {
       method: 'POST', body: JSON.stringify({ confirm_completeness: confirmed, revision: _revision }),
     }).then(adaptForm),
   async uploadFile(id, file, type, _revision, certificateId) {
-    if (type !== 'certificate_scan') return attachDocument(id, file, type);
+    if (type !== 'certificate_scan') return attachDocument(id, file, type, undefined, _revision);
     if (!certificateId) throw Error('Выберите подписанную версию');
     await checkFile(file, type);
     const scanId = await uploadScan(id, certificateId, file);
@@ -169,8 +169,91 @@ function setAttachments(id: number, file_ids: number[], revision?: number) {
   return fileRequest<Form>('/forms/' + id, { method: 'PATCH', body: JSON.stringify({ file_ids, revision }) }).then(adaptForm);
 }
 
-export async function attachDocument(id: number, file: File, type: DocumentKind, replaceId?: number) {
-  await checkFile(file, type);
+interface MaterialUploadTask {
+  id: string;
+  form_id: number;
+  state: 'queued' | 'processing' | 'succeeded' | 'failed';
+  file: FormFile | null;
+}
+
+function materialUploadPath(id: number) {
+  return `/forms/${id}/material-uploads`;
+}
+
+function materialError() {
+  return new Error('Попробуйте изменить расширение файла');
+}
+
+async function finishMaterialUpload(id: number, task: MaterialUploadTask): Promise<Form> {
+  const taskId = task.id;
+  const path = `${materialUploadPath(id)}/${taskId}`;
+  let retry = 0;
+  while (task.form_id === id && (task.state === 'queued' || task.state === 'processing')) {
+    await new Promise(resolve => setTimeout(resolve, 750));
+    try {
+      task = await apiRequest<MaterialUploadTask>(path, { cache: 'no-store' });
+      retry = 0;
+    } catch (error) {
+      if (!(error instanceof ApiError) || ![0, 502, 503, 504].includes(error.status) || ++retry >= 4) {
+        throw new PendingAttachment('Не удалось проверить статус загрузки.', 'Проверить статус',
+          () => finishMaterialUpload(id, task));
+      }
+    }
+    if (task.id !== taskId) throw materialError();
+  }
+  if (task.form_id !== id || task.state !== 'succeeded' || !task.file || !validFileId(task.file.id)) throw materialError();
+  const fileId = task.file.id;
+  return refreshAfterChange(id, form => form.files.some(file => file.id === fileId && file.type === 'material'));
+}
+
+export async function resumeMaterialUpload(id: number) {
+  const task = await apiRequest<MaterialUploadTask | null>(materialUploadPath(id), { cache: 'no-store' });
+  return task ? () => finishMaterialUpload(id, task) : null;
+}
+
+async function startMaterialUpload(form: Form, file: File, replaceId?: number) {
+  if (!form.revision) throw Error('Обновите карточку заявки.');
+  const requestId = crypto.randomUUID();
+  const path = materialUploadPath(form.id);
+  const data = new FormData();
+  data.set('file', file);
+  data.set('request_id', requestId);
+  data.set('revision', String(form.revision));
+  if (replaceId !== undefined) data.set('replace_file_id', String(replaceId));
+
+  async function checkAccepted() {
+    try {
+      return await apiRequest<MaterialUploadTask>(path + '/' + requestId, { cache: 'no-store' });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) throw materialError();
+      throw new PendingAttachment('Не удалось подтвердить приём файла.', 'Проверить статус',
+        async () => finishMaterialUpload(form.id, await checkAccepted()));
+    }
+  }
+
+  let task: MaterialUploadTask;
+  try {
+    task = await apiRequest<MaterialUploadTask>(path, { method: 'POST', body: data }, 202);
+  } catch (error) {
+    if (!(error instanceof ApiError) || ![0, 502, 503, 504].includes(error.status)) throw materialError();
+    task = await checkAccepted();
+  }
+  if (task.id !== requestId) throw materialError();
+  return finishMaterialUpload(form.id, task);
+}
+
+export async function deleteDraft(id: number, revision?: number) {
+  if (!revision) throw Error('Обновите карточку заявки.');
+  await apiRequest<void>(`/forms/${id}?revision=${revision}`, { method: 'DELETE' }, 204);
+}
+
+export async function attachDocument(id: number, file: File, type: DocumentKind, replaceId?: number, revision?: number) {
+  try {
+    await checkFile(file, type);
+  } catch (error) {
+    if (type === 'material') throw materialError();
+    throw error;
+  }
   const theses = type === 'theses';
   function checkTarget(form: Form) {
     if (theses ? form.status !== 'approved' || !form.available_actions?.includes('upload_theses') : !editable(form))
@@ -181,6 +264,10 @@ export async function attachDocument(id: number, file: File, type: DocumentKind,
   const before = await currentForm(id);
   checkTarget(before);
   const target = replaceId ?? (type === 'research' ? undefined : before.files.find(x => x.type === type)?.id);
+  if (type === 'material') {
+    if (revision !== before.revision) throw Error('Заявка изменилась в другой вкладке. Обновите карточку.');
+    return startMaterialUpload(before, file, target);
+  }
   const stored = await uploadDocument(file, type);
   const linked = (f: Form) => f.files.some(x => x.id === stored.id && x.type === type);
   async function link(): Promise<Form> {

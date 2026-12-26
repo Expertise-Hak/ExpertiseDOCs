@@ -1,12 +1,13 @@
 import { DateField } from './DateField';
 import { dateError, emailError } from '../api/validation';
 import { useFieldError, useFieldGroup } from './useFieldError';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { formsApi, createForm, updateForm, submitForm, uploadFile, getAuthorCard, downloadFile } from '../api/forms';
 import { AFFILIATION_EN, allStudents, authorIssues, detailsError, disclosureError, earliestDisclosure, draftOf, editable, initials, materialTypes,
   packageError, submissionIssues, workingDays, currentCertificate } from '../api/authorRules';
 import { USE_MOCK } from '../api/client';
-import { attachDocument, detachFile, patchDraft } from '../api/forms.real';
+import { resumeMaterialUpload, attachDocument, detachFile, patchDraft } from '../api/forms.real';
+import { previewPreparedMaterial } from '../api/files.real';
 import { fileLabels } from '../api/download';
 import { DocumentActions } from './DocumentPreview';
 import { FileUpload } from './FileUpload';
@@ -160,15 +161,19 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
       }
     });
   }
+  const resumeMaterialId = form?.id;
+  const resumeMaterial = useCallback(() => resumeMaterialId ? resumeMaterialUpload(resumeMaterialId) : Promise.resolve(null),
+    [resumeMaterialId]);
   function attachment(kind: 'material' | 'abstract' | 'research', label: string) {
     if (!form) return null;
     const existing = form.files.filter(f => f.type === kind);
     const multi = kind === 'research';
-    const accept = multi ? '.doc,.docx,.pdf,.jpg,.jpeg,.png' : kind === 'material' ? '.doc,.docx' : '.pdf,.jpg,.jpeg,.png';
+    const accept = multi ? '.doc,.docx,.pdf,.jpg,.jpeg,.png' : kind === 'material' ? '.docx,.odt,.pdf,.rtf' : '.pdf,.jpg,.jpeg,.png';
     const controls = { busy, setBusy, accept, onChange: applyResponse };
     return <div className="form-row">
       {existing.map(file => <div className="file-item" key={file.id}>
-        <DocumentActions id={form.id} doc={{ ...file, label: fileLabels[kind] + ' · прикреплено' }} load={downloadFile} />
+        <DocumentActions id={form.id} doc={{ ...file, label: fileLabels[kind] + ' · прикреплено' }} load={downloadFile}
+          previewLoad={!USE_MOCK && kind === 'material' ? previewPreparedMaterial : undefined} />
         {multi && <FileUpload {...controls} label="Заменить вложение"
           upload={next => attachDocument(form.id, next, kind, file.id)} />}
         {!USE_MOCK && <button type="button" className="remove-button" disabled={busy}
@@ -179,6 +184,8 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
       <FileUpload {...controls} key={kind + existing.map(f => f.id).join(',')}
         label={label + (existing.length && !multi ? ' · выберите другой файл для замены' : '')}
         confirmReplace={!!existing.length && kind === 'material' && !!currentCertificate(form)}
+        resume={kind === 'material' && !USE_MOCK ? resumeMaterial : undefined}
+        processingLabel={kind === 'material' ? 'Загрузка и подготовка PDF…' : undefined}
         upload={file => multi ? attachDocument(form.id, file, kind) : uploadFile(form.id, file, kind, form.revision)} />
     </div>;
   }
@@ -316,7 +323,7 @@ export function RequestWizardPage({ formId, onDone, onCancel, onSaved }: Props) 
       {step === 1 && form && <div className="wizard-panel">
         <h2>Комплект документов</h2>
         <small>Только вымышленные материалы. До 30 МБ на файл. Загрузки сохраняются сразу.</small>
-        {attachment('material', 'Материал Word (.doc, .docx) *')}
+        {attachment('material', 'Материал (DOCX, ODT, PDF или RTF) *')}
         {!USE_MOCK && attachment('research', 'Дополнительный материал (DOC, DOCX, PDF, PNG, JPEG)')}
         {foreign && <>
           <div className="summary">Включите в русский реферат перевод названия «{data.russian_title}» и всех авторов:

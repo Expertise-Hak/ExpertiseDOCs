@@ -6,7 +6,7 @@ from sqlalchemy import (
     Date, DateTime, Boolean, Numeric,
     Enum, CheckConstraint, UniqueConstraint, func
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import declarative_base, relationship
 
 
@@ -138,12 +138,17 @@ class StoredFile(Base):
     checksum = Column(String(64), nullable=False)
     storage_path = Column(Text)
     uploaded_by = Column(BigInteger, ForeignKey('users.id'))
+    material_form_id = Column(BigInteger, ForeignKey('forms.id'))
+    original_object_id = Column(UUID(as_uuid=True))
+    pdf_object_id = Column(UUID(as_uuid=True))
+    deleted_at = Column(DateTime(timezone=True))
 
 
 class Form(Base):
     __tablename__ = 'forms'
     id = Column(BigInteger, primary_key=True)
     author_id = Column(BigInteger, ForeignKey('users.id', ondelete='RESTRICT'), nullable=False)
+    deleted_at = Column(DateTime(timezone=True))
     type = Column(String(100))
     type_label_snapshot = Column(String(255))
     title = Column(String(1000))
@@ -313,6 +318,7 @@ class FormReturn(Base):
     secretary_id = Column(BigInteger, ForeignKey('users.id'), nullable=False)
     reason_id = Column(BigInteger, ForeignKey('return_reasons.id', ondelete='RESTRICT'))
     reason = Column(Text, nullable=False)
+    legacy_reviews_without_pdf = Column(Integer, nullable=False, server_default="0")
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     resolved_at = Column(DateTime(timezone=True))
 

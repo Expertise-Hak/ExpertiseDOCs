@@ -47,7 +47,7 @@ export async function testAuthor() {
   let f = await api.createForm(draft);
   check((await api.getForm(f.id)).title === draft.title, 'AUT-02 draft');
   const send = () => api.submitForm(f.id, f.revision, true);
-  await reject(send, /Word/);
+  await reject(send, /материал/);
   await reject(() => api.uploadFile(f.id, new File(['invalid'], 'file.docx'), 'material', f.revision), /Word/);
   await reject(() => api.uploadFile(f.id, new File([], 'file.pdf'), 'certificate_scan', f.revision), /непустой/);
   await reject(() => api.updateForm(f.id, draft, 0), /уже изменена/);

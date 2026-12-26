@@ -101,7 +101,10 @@ class FormDraftCreate(BaseModel):
     direction: str | None = Field(default=None, max_length=255)
     field: str | None = Field(default=None, min_length=1, max_length=255)
     print_sheets: Decimal | None = Field(default=None, gt=0, max_digits=8, decimal_places=2)
-    file_ids: list[int] = Field(default_factory=list)
+    file_ids: list[int] = Field(default_factory=list, description=(
+        "Числовые ID файлов заявки (FormFileOut.id). ID задачи загрузки и UUID объекта S3 сюда не передаются. "
+        "Новый основной материал привязывается к указанной заявке автоматически после успешной обработки."
+    ))
 
 
 class FormDraftUpdate(FormDraftCreate):
@@ -118,11 +121,11 @@ class FormSubmit(BaseModel):
 
 
 class FormFileOut(BaseModel):
-    id: int
-    name: str
-    type: str
-    size: int
-    checksum: str
+    id: int = Field(description="Числовой ID файла в БД для скачивания и предпросмотра участниками заявки.")
+    name: str = Field(description="Исходное имя загруженного файла.")
+    type: str = Field(description="Назначение файла в заявке, например material.")
+    size: int = Field(description="Размер исходного файла в байтах.")
+    checksum: str = Field(description="Контрольная сумма SHA-256 исходного файла.")
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -168,7 +171,7 @@ class FormResponse(BaseModel):
     field_id: int | None
     field_name: str | None = None
     coauthors: list[CoauthorOut]
-    files: list[FormFileOut]
+    files: list[FormFileOut] = Field(description="Текущие вложения заявки с числовыми ID.")
     created_at: datetime
     updated_at: datetime
     submitted_at: datetime | None
@@ -205,6 +208,8 @@ class ReviewSave(BaseModel):
     missing: str = Field(default="", max_length=4000)
     wording: dict[str, str] = Field(default_factory=dict)
     confirmed: StrictBool = False
+    document_confirmed: StrictBool = False
+    document_versions: dict[int, int] = Field(default_factory=dict)
     submit: StrictBool = False
 
 

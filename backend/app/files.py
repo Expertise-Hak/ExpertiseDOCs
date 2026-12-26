@@ -1,5 +1,7 @@
 import logging
+import os
 import re
+from pathlib import PurePath
 from typing import Annotated
 from uuid import UUID, uuid4
 
@@ -19,6 +21,7 @@ from app.upload_limits import UploadLimitRoute, max_upload_size_mib, validate_fi
 
 
 logger = logging.getLogger(__name__)
+DEFAULT_UPLOAD_EXTENSIONS = ".docx,.odt,.pdf,.rtf"
 MIME_TYPE = re.compile(r"[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+", re.IGNORECASE | re.ASCII)
 
 
@@ -81,6 +84,7 @@ router = APIRouter(
 upload_errors = {
     400: error("Некорректный multipart-запрос."),
     413: error("Превышен лимит размера файла или multipart-запроса."),
+    415: error("Расширение файла отсутствует в S3_ALLOWED_EXTENSIONS."),
 }
 not_found = {404: error("Файл с указанным UUID отсутствует.")}
 
@@ -94,6 +98,14 @@ Database = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
+def allowed_upload_extensions():
+    return frozenset(
+        "." + value.strip().casefold().lstrip(".")
+        for value in os.getenv("S3_ALLOWED_EXTENSIONS", DEFAULT_UPLOAD_EXTENSIONS).split(",")
+        if value.strip()
+    )
+
+
 def file_metadata(file_id: UUID, file: UploadFile) -> FileMetadata:
     if not file.size:
         raise HTTPException(422, "Файл пуст")
@@ -105,6 +117,9 @@ def file_metadata(file_id: UUID, file: UploadFile) -> FileMetadata:
         or any(ord(char) < 32 or ord(char) == 127 for char in filename)
     ):
         raise HTTPException(422, "Требуется имя файла без пути и управляющих символов, до 255 байт")
+    allowed = allowed_upload_extensions()
+    if PurePath(filename).suffix.casefold() not in allowed:
+        raise HTTPException(415, "Допустимые расширения S3: " + ", ".join(sorted(allowed)))
     content_type = file.content_type or "application/octet-stream"
     if (
         len(content_type) > 255

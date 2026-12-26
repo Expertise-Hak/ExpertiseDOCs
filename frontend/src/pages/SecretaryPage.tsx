@@ -4,6 +4,7 @@ import { decisions } from '../api/expertRules';
 import { useEffect, useRef, useState } from 'react';
 import { currentCertificate } from '../api/authorRules';
 import { USE_MOCK } from '../api/client';
+import { previewPreparedMaterial } from '../api/files.real';
 import { downloadBlob, fileLabels } from '../api/download';
 import { DocumentActions } from './DocumentPreview';
 import type { Attachment } from '../api/expert.interface';
@@ -14,7 +15,7 @@ import type { Form } from '../types';
 import { DashboardPage } from './DashboardPage';
 import { Status, Deadline, RecordInfo } from './RequestInfo';
 import { MemoPanel } from './MemoPanel';
-import { Assignment, ConclusionDraft, ExternalReview, Inspection, Issue, Review, RouteSelection } from './SecretaryActions';
+import { Assignment, ConclusionDraft, ExternalReview, Inspection, Issue, ReturnAfterReview, Review, RouteSelection } from './SecretaryActions';
 import './secretaryWorkspace.css';
 
 function needsDecision(f: Form) {
@@ -62,7 +63,8 @@ function FileList({ f }: { f: Form }) {
     <h2>Документы</h2>
     {!files.length && <p>Документов пока нет.</p>}
     {cert && <p>Справка v{cert.version} · {cert.signed_at ? 'Подписание отмечено: ' + cert.signed_by + ' ' + new Date(cert.signed_at).toLocaleString('ru') : 'Нет подписи'}</p>}
-    {files.map(file => <DocumentActions key={file.id} id={f.id} doc={file} load={secretaryApi.download} />)}
+    {files.map(file => <DocumentActions key={file.id} id={f.id} doc={file} load={secretaryApi.download}
+      previewLoad={!USE_MOCK && file.type === 'material' ? previewPreparedMaterial : undefined} />)}
   </section>;
 }
 
@@ -284,8 +286,10 @@ export function SecretaryPage() {
             </details>)}
           </section>}
           {selected.edition && <EditionPanel edition={selected.edition} />}
-          {!USE_MOCK && !selected.edition && selected.status === 'awaiting_approvement' &&
-            <ConclusionDraft key={selected.id} form={selected} reload={() => load(selected.id)} />}
+          {!USE_MOCK && !selected.edition && selected.status === 'awaiting_approvement' && <>
+            <ConclusionDraft key={selected.id} form={selected} reload={() => load(selected.id)} />
+            <ReturnAfterReview f={selected} run={run} />
+          </>}
           {USE_MOCK && <>
             {['submitted','values_check'].includes(selected.status) && <Inspection f={selected} run={run} />}
             {selected.status === 'accepted' && <Assignment f={selected} run={run} />}

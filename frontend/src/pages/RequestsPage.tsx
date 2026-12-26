@@ -1,5 +1,5 @@
 import './authorQueue.css';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { approved, draftOf, editable, typeLabel, workingDays } from '../api/authorRules';
 import { MemoPanel } from './MemoPanel';
 import { listMyForms, getForm, getAuthorCard, withdrawForm, createForm, downloadFile } from '../api/forms';
@@ -7,11 +7,14 @@ import { downloadBlob, fileLabels } from '../api/download';
 import { DocumentActions } from './DocumentPreview';
 import { FileUpload } from './FileUpload';
 import { apiRequest, USE_MOCK } from '../api/client';
-import { attachTheses } from '../api/forms.real';
+import { attachTheses, deleteDraft } from '../api/forms.real';
+import { previewPreparedMaterial } from '../api/files.real';
 import type { Form, FormStatus } from '../types';
 
 import { Status } from './RequestInfo';
 import { STATUS_LABELS } from './formStatus';
+
+const ReturnedReviewPdf = lazy(() => import('./ReturnedReviewPdf'));
 
 interface Props {
   detail: number | null;
@@ -120,6 +123,20 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
     }
   }
 
+  async function handleDelete() {
+    if (!selected || pending || !confirm('Удалить заявку №' + selected.id + ' и её загруженные материалы?')) return;
+    setPending(true);
+    setError(null);
+    try {
+      await deleteDraft(selected.id, selected.revision);
+      onSelect(null);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Не удалось удалить заявку.');
+    } finally {
+      setPending(false);
+    }
+  }
+
   async function handleDownloadConclusion(format: 'pdf' | 'docx') {
     if (!selected || !selected.conclusion) return;
     setConclusionLoading(true);
@@ -219,12 +236,29 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
         {forms.filter(f => f.original_id === selected.id).map(f => <button key={f.id} className="back-button"
           onClick={() => onSelect(f.id)}>Повторная экспертиза №{f.id} · {STATUS_LABELS[f.status]}</button>)}
 
+        {!USE_MOCK && editable(selected) && <div className="request-actions">
+          <button type="button" className="withdraw-button" disabled={pending}
+            onClick={() => void handleDelete()}>Удалить заявку</button>
+        </div>}
+
         {selected.status === 'rejected' && (
           <div className="error-banner" role="alert">
             <strong>Заявка возвращена на доработку</strong>
             <p>{returns[0]?.reason || selected.status_message || 'Замечания можно посмотреть в истории заявки.'}</p>
           </div>
         )}
+
+        {returns.some(item => item.documents?.length || item.legacy_reviews_without_pdf) && <section className="request-card">
+          <h2>PDF с замечаниями экспертов</h2>
+          {returns.filter(item => item.documents?.length || item.legacy_reviews_without_pdf).map(item => <details key={item.created_at}
+            open={selected.status === 'rejected' && item === returns[0]}>
+            <summary>Возврат от {new Date(item.created_at).toLocaleString('ru')}</summary>
+            {!!item.legacy_reviews_without_pdf && <p>Часть мнений была подписана до появления PDF-разметки.</p>}
+            <Suspense fallback={<p role="status">Загружаем просмотр PDF…</p>}>
+              {item.documents?.map(document => <ReturnedReviewPdf key={document.id} formId={selected.id} document={document} />)}
+            </Suspense>
+          </details>)}
+        </section>}
 
         <div className="request-card">
           <h2>О материале</h2>
@@ -254,7 +288,8 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
         {!!(selected.files.length || selected.certificates?.length) && <section className="request-card">
           <h2>Документы</h2>
           {selected.files.map(file => <DocumentActions key={file.id} id={selected.id}
-            doc={{ ...file, label: fileLabels[file.type] || 'Документ' }} load={downloadFile} />)}
+            doc={{ ...file, label: fileLabels[file.type] || 'Документ' }} load={downloadFile}
+            previewLoad={!USE_MOCK && file.type === 'material' ? previewPreparedMaterial : undefined} />)}
           {selected.certificates?.map(c => <details key={c.version}>
             <summary>Справка v{c.version} · {c.valid ? 'актуальная' : 'предыдущая'}</summary>
             {c.signed_at && <p>{c.signed_by} · {new Date(c.signed_at).toLocaleString('ru')}</p>}

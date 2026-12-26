@@ -72,5 +72,5 @@ export function validOpinion(row: Opinion) {
 }
 
 export function formDocuments(f: Form): Attachment[] {
-  return f.files.map(({id, name, type, size}) => ({ id, name, size, label: fileLabels[type] || 'Документ' }));
+  return f.files.map(({id, name, type, size}) => ({ id, name, size, type, label: fileLabels[type] || 'Документ' }));
 }

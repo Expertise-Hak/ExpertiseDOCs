@@ -6,11 +6,13 @@ import { reviewOptions, saveReview, type ReviewOption } from '../api/expert.real
 interface Props {
   id: number;
   draft?: ServerDraft | null;
+  materialIds: number[];
+  documentVersions: Record<number, number>;
   lock: (busy: boolean) => void;
   onSubmitted: () => Promise<void>;
 }
 
-export function ServerReview({ id, draft, lock, onSubmitted }: Props) {
+export function ServerReview({ id, draft, materialIds, documentVersions, lock, onSubmitted }: Props) {
   const [options, setOptions] = useState<ReviewOption[]>();
   const [ids, setIds] = useState<number[]>(draft?.option_ids ?? []);
   const [reason, setReason] = useState(draft?.reason ?? '');
@@ -23,6 +25,10 @@ export function ServerReview({ id, draft, lock, onSubmitted }: Props) {
   const supported = codes.every(code => Object.prototype.hasOwnProperty.call(originalClauses, code)) && chosen.length === ids.length &&
     (!decision || Object.prototype.hasOwnProperty.call(decisions, decision));
   const issue = supported ? Object.values(reviewErrors(input)).find(Boolean) : 'Проверьте действующие пункты А–Ж';
+  const [confirmedVersion, confirmVersion] = useState<string>();
+  const documentSnapshot = JSON.stringify(documentVersions);
+  const readyToConfirm = materialIds.every(id => documentVersions[id] > 0);
+  const confirmed = readyToConfirm && confirmedVersion === documentSnapshot;
   const revision = useRef(draft?.updated_at ?? null);
   const [error, fail] = useState('');
   const [saved, setSaved] = useState(!!draft);
@@ -41,14 +47,17 @@ export function ServerReview({ id, draft, lock, onSubmitted }: Props) {
   }, [retry]);
 
   async function save(submit: boolean) {
-    if (pending.current || !confirm(submit
+    if (pending.current || (submit && !confirmed) || !confirm(submit
       ? 'Подтвердить мнение от своего имени и завершить назначение? Изменить мнение после отправки нельзя.'
       : 'Сохранить текущие данные вместо предыдущего черновика?')) return;
     pending.current = true;
     lock(true);
     fail('');
     try {
-      revision.current = await saveReview(id, ids, reason, submit, revision.current, { decision, missing: codes.includes('Ж') ? missing : '', wording });
+      revision.current = await saveReview(id, ids, reason, submit, revision.current, {
+        decision, missing: codes.includes('Ж') ? missing : '', wording,
+        document_confirmed: submit && confirmed, document_versions: submit ? documentVersions : {},
+      });
       if (submit) await onSubmitted();
       else setSaved(true);
     } catch (e) {
@@ -99,9 +108,14 @@ export function ServerReview({ id, draft, lock, onSubmitted }: Props) {
       </section>}
       {issue && <p role="status">{issue}</p>}
       <p className="hint-text">Подтверждение в аккаунте фиксирует ваше имя, время и версию мнения. Оно не заменяет юридически значимую электронную подпись.</p>
+      {!readyToConfirm && <p role="status">Откройте редактор и сохраните PDF каждого материала перед подписанием.</p>}
+      <label className="sec-check"><input type="checkbox" checked={confirmed} disabled={!readyToConfirm}
+        onChange={event => confirmVersion(event.target.checked ? documentSnapshot : undefined)} />
+        Я проверил разметку всех материалов и подтверждаю сохранённые версии PDF.
+      </label>
       <div className="request-actions">
         <button disabled={saved || (!ids.length && !reason.trim())} onClick={() => save(false)}>Сохранить черновик</button>
-        <button className="new-request-button" disabled={!!issue} onClick={() => save(true)}>Отправить мнение</button>
+        <button className="new-request-button" disabled={!!issue || !confirmed} onClick={() => save(true)}>Отправить мнение</button>
       </div>
       {saved && <p role="status">Черновик сохранён</p>}
     </>}

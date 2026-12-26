@@ -10,6 +10,7 @@ import { store } from './mockStore';
 import { assignmentIndex, disputed, hasAssignment, last, opinions } from './secretaryRules';
 
 const actor = () => mockUser('expert').id;
+const sampleDocument = { id: -1, name: 'Материал для проверки.pdf', label: 'Демо PDF', type: 'material' as const };
 function assigned(f: Form, expert: number) {
   return ['under_review', 'collected', 'external', 'awaiting_approvement'].includes(f.status)
     && hasAssignment(f, expert);
@@ -23,6 +24,7 @@ function requireForm(forms: Form[], id: number, expert: number) {
 
 function documents(f: Form) {
   const items = formDocuments(f);
+  if (f.id === 4) items.unshift(sampleDocument);
   const c = currentCertificate(f);
   if (c?.scan) items.push({ ...c.scan, label: 'Скан справки' });
   if (c?.pdf) items.push({ id: c.pdf, name: 'Справка v' + c.version + '.pdf', label: 'Авторская справка' });
@@ -52,7 +54,8 @@ function card(f: Form, expert: number, drafts: ReviewDraft[] = [], detail = true
     summary.external ? 'Требуется обработка секретарём' : summary.missing ? 'Запрошено уточнение сведений' :
     signed ? 'Мнение подписано' : draft ? 'Есть черновик' : 'Ожидается ваше мнение';
   const isChair = chairs(f, expert);
-  return { id: f.id, form, round, signed, draft, documents: detail ? documents(f) : [], final, notice, isChair,
+  return { id: f.id, form, round, draftAssignment: assignmentIndex(f, expert), signed, draft,
+    documents: detail ? documents(f) : [], final, notice, isChair,
     commission: isChair && detail ? chairReview(f, summary) : undefined,
     externalResult: result?.version === f.version ? result?.text : undefined };
 }
@@ -76,9 +79,14 @@ export const expertMock: ExpertApi = {
       const f = requireForm(state.forms, id, actor());
       if (!documents(f).some(item => item.id === fileId))
         throw new ApiError(403, 'FORBIDDEN', 'Нет доступа к документу');
-      return files.get(fileId);
+      return fileId === sampleDocument.id ? undefined : files.get(fileId);
     });
-    if (!(req.result instanceof Blob)) throw Error('Документ недоступен');
+    if (fileId === sampleDocument.id) {
+      const response = await fetch(import.meta.env.BASE_URL + 'fixtures/expert-review-sample.pdf');
+      if (!response.ok) throw Error('Демонстрационный PDF недоступен');
+      return response.blob();
+    }
+    if (!(req?.result instanceof Blob)) throw Error('Документ недоступен');
     return req.result;
   },
   approve,

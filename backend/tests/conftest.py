@@ -31,6 +31,8 @@ def db(connection):
 
 @pytest.fixture
 def client(connection, tmp_path, monkeypatch):
+    monkeypatch.setenv("MATERIAL_UPLOAD_WORKERS", "0")
+
     def test_db():
         # A fresh session matches the production request lifecycle.
         with Session(bind=connection, join_transaction_mode="create_savepoint") as session:
