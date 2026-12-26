@@ -385,7 +385,12 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
     assert client.post(assign, json={**team, "chair_id": members[-1]}, headers=office).status_code == 409
     rows = checked(client.get("/expert/assignments", headers=reviewer))
     assert len(rows) == 1 and rows[0]["form_id"] == draft["id"]
+    assert rows[0]["title"] == draft["title"] and rows[0]["is_chair"]
+    assert not checked(client.get("/expert/assignments", headers=colleagues[0]))[0]["is_chair"]
     task = f"/expert/assignments/{rows[0]['assignment_id']}"
+    detail = checked(client.get(task, headers=reviewer))
+    assert detail["is_chair"] and "contact" not in detail["form"]
+    assert "student" in detail["form"] and "russian_title" in detail["form"]
     assert "author@sirius.ru" not in client.get(task, headers=reviewer).text
     assert client.get(task, headers=unassigned).status_code == 404
     assert client.get(file_url, headers=unassigned).status_code == 403

@@ -10,7 +10,10 @@ def get_owned_form(db: Session, form_id: int, author_id: int) -> Form:
 
 def get_expert_assignment(db: Session, user_id: int, assignment_id: int) -> FormAssignment:
     assignment = (db.query(FormAssignment).join(Expert, Expert.id == FormAssignment.expert_id)
-        .filter(FormAssignment.id == assignment_id, Expert.user_id == user_id, FormAssignment.status == AssignmentStatus.ACTIVE).first())
+        .join(Form, Form.id == FormAssignment.form_id)
+        .filter(FormAssignment.id == assignment_id, Expert.user_id == user_id,
+                FormAssignment.status == AssignmentStatus.ACTIVE, Form.status == FormStatus.UNDER_REVIEW,
+                Form.deleted_at.is_(None)).first())
     if assignment is None:
         raise HTTPException(404, 'Назначенная заявка не найдена')
     return assignment

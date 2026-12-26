@@ -2288,8 +2288,21 @@ def expert_assignments(db: Session = Depends(get_db), user: User = Depends(requi
     expert = db.query(Expert).filter(Expert.user_id == user.id).first()
     if expert is None:
         raise HTTPException(403, "Для пользователя не создан профиль эксперта")
-    rows = (db.query(FormAssignment).options(joinedload(FormAssignment.review)).filter(FormAssignment.expert_id == expert.id, FormAssignment.status == AssignmentStatus.ACTIVE).all())
-    return [{"assignment_id": item.id, "form_id": item.form_id, "assigned_at": item.assigned_at, "status": item.status.value, "review_status": item.review.status.value if item.review else None} for item in rows]
+    rows = db.execute(text("""
+        SELECT m.id AS assignment_id, m.form_id, m.assigned_at, m.status, r.status AS review_status,
+               f.title, u.full_name AS author_name, f.publication_date, f.first_disclosure_date,
+               coalesce(a.user_id = :uid, false) AS is_chair
+        FROM form_assignments m JOIN forms f ON f.id=m.form_id
+        JOIN users u ON u.id=f.author_id
+        LEFT JOIN expert_reviews r ON r.assignment_id=m.id
+        LEFT JOIN form_commissions c ON c.form_id=f.id AND c.submission_version=coalesce((
+            SELECT max(version) FROM form_submissions WHERE form_id=f.id
+        ), 0)
+        LEFT JOIN chair_authority_events a ON a.id=c.chair_authority_id
+        WHERE m.expert_id=:eid AND m.status='active' AND f.status='under_review' AND f.deleted_at IS NULL
+        ORDER BY coalesce(f.first_disclosure_date, f.publication_date) NULLS LAST, m.id
+    """), dict(eid=expert.id, uid=user.id)).mappings()
+    return [dict(row) for row in rows]
 
 @app.get('/expert/assignments/{assignment_id}', tags=['Expert'], summary='Карточка назначенной заявки и материалы')
 def expert_assignment_detail(assignment_id: int, db: Session = Depends(get_db), user: User = Depends(require_role('expert'))):
@@ -2305,7 +2318,12 @@ def expert_assignment_detail(assignment_id: int, db: Session = Depends(get_db), 
         draft = dict(decision=previous.get("decision", ""), missing=previous.get("missing", ""),
                      option_ids=sorted(item.option_id for item in review.options),
                      reason=review.reason, updated_at=review.updated_at)
-    return {"assignment_id": assignment.id, "form": serialize_form(db, form), "review_draft": draft,
+    card = serialize_form(db, form, author_details=True)
+    # Private author contact details stay with the secretary.
+    card.pop("contact", None)
+    card.pop("invalidated_through", None)
+    chair = any(m["id"] == assignment.expert_id and m["chair"] for m in assigned_group(db, form.id))
+    return {"assignment_id": assignment.id, "form": card, "review_draft": draft, "is_chair": chair,
             "document_versions": review_documents.latest_versions(db, assignment.id)}
 
 @app.put('/expert/assignments/{assignment_id}/review', tags=['Expert'], summary='Сохранить или отправить экспертное мнение')
