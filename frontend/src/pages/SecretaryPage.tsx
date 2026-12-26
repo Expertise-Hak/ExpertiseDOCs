@@ -1,3 +1,4 @@
+import { clearFilters, filterRegistry, RegistryFilters } from './RegistryFilters';
 import { EditionPanel } from './EditionPanel';
 import { decisions } from '../api/expertRules';
 import { useEffect, useRef, useState } from 'react';
@@ -22,8 +23,8 @@ function needsDecision(f: Form) {
 
 function nextStep(f: Form) {
   if (needsDecision(f)) return 'Есть несогласие: утверждение этой версии остановлено. Требуется дополнительное решение по заявке.';
-  if (f.status === 'submitted' || f.status === 'values_check') return 'Проверьте комплект и примите заявку или верните её автору. После приёма можно назначить экспертную группу.';
-  if (f.status === 'accepted') return 'Подтвердите направление и маршрут, затем назначьте комиссию.';
+  if (f.status === 'submitted' || f.status === 'values_check') return 'Проверьте комплект и примите заявку или верните её автору. Группу можно подобрать сразу. Доступ откроется после назначения.';
+  if (f.status === 'accepted') return 'Выберите экспертов и председателя группы.';
   if (f.status === 'under_review') return 'Комиссия работает с материалом. Следите за мнениями и сроком.';
   if (f.status === 'awaiting_approvement') return f.edition || f.office?.registration
     ? 'ЭЗ зарегистрировано. Дождитесь согласия комиссии и утверждения председателем.'
@@ -111,15 +112,28 @@ export function SecretaryPage() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [retry, setRetry] = useState<number>();
-  const [search, setSearch] = useState('');
-  const [status, setStatus] = useState('');
+  const [filters, setFilters] = useState(clearFilters);
+  const [phase, setPhase] = useState('');
+  const stages = [
+    { key: '', name: 'Все заявки', states: [] },
+    { key: 'team', name: 'Назначить группу', states: ['submitted', 'values_check', 'accepted'] },
+    { key: 'review', name: 'На экспертизе', states: ['under_review'] },
+    { key: 'result', name: 'Заключения', states: ['awaiting_approvement', 'approved', 'archived'] },
+  ];
   const [critical, setCritical] = useState(false);
   const assigning = !USE_MOCK && selected?.status === 'accepted';
   const intake = !USE_MOCK && selected && ['submitted','values_check'].includes(selected.status);
   const prompt = selected && !assigning ? nextStep(selected) : '';
-  const rows = registry ? forms.filter(registered) : USE_MOCK ? forms : forms.filter(f =>
-    (!status || f.status === status) && (!critical || f.is_critical) &&
-    [f.id, f.title, f.author_name, f.publication_place].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
+  const stageRows = forms.filter(f => !phase || stages.find(stage => stage.key === phase)?.states.includes(f.status));
+  const rows = registry ? forms.filter(registered) : USE_MOCK ? forms :
+    filterRegistry(stageRows, filters).filter(f => !critical || f.is_critical);
+
+  function switchStage(key: string) {
+    setPhase(key);
+    setFilters(clearFilters);
+    setCritical(false);
+    if (selected) load();
+  }
 
   const pending = useRef(false);
   async function perform(task: () => Promise<void>) {
@@ -147,6 +161,7 @@ export function SecretaryPage() {
 
   function updated(form: Form) {
     setSelected(form);
+    if (!USE_MOCK) setForms(rows => rows.map(row => row.id === form.id ? form : row));
     setError('');
     setNotice(USE_MOCK ? last(form.history)?.action ?? 'Сохранено' : form.status === 'under_review' ? 'Комиссия назначена' : form.office?.route ? '' : form.status === 'accepted' ? 'Заявка принята' : 'Проверка сохранена');
     window.scrollTo(0, 0);
@@ -164,15 +179,18 @@ export function SecretaryPage() {
     });
   }
   return <>
-    <DashboardPage busy={busy} items={(USE_MOCK ? [false,true] : []).map(value => ({
+    <DashboardPage busy={busy} items={USE_MOCK ? [false,true].map(value => ({
       label: value ? 'Реестр ЭЗ и архив' : 'Заявки', active: registry === value,
       action: () => { setRegistry(value); if (selected) load(); },
+    })) : stages.map(stage => ({
+      label: stage.name, active: phase === stage.key,
+      count: forms.filter(f => !stage.key || stage.states.includes(f.status)).length,
+      action: () => switchStage(stage.key),
     }))} />
     <main className="requests-page secretary">
       <div className="requests-header">
-        <div><p className="workspace-eyebrow">Кабинет секретаря КВЭК</p>
-          <h1>{selected ? 'Заявка №' + selected.id : registry ? 'Реестр ЭЗ' : 'Очередь экспертизы'}</h1>
-          {!selected && <p className="workspace-description">Проверяйте комплект, направляйте заявки и отслеживайте решения комиссии.</p>}
+        <div>
+          <h1>{selected ? 'Заявка №' + selected.id : registry ? 'Реестр ЭЗ' : phase ? stages.find(stage => stage.key === phase)?.name : 'Очередь экспертизы'}</h1>
         </div>
         <div className="certificate-actions">
           {!selected && registry && USE_MOCK && <button className="save-draft-button" disabled={busy || !rows.length}
@@ -181,24 +199,16 @@ export function SecretaryPage() {
           <button className="save-draft-button" disabled={busy} onClick={() => load(selected?.id)}>Обновить</button>
         </div>
       </div>
-      {!selected && <div className="secretary-queue-tools">
-        {!USE_MOCK && <>
-          <label className="form-row">Поиск по заявкам
-            <input type="search" aria-label="Поиск заявок" placeholder="Номер, автор, название или место публикации"
-              value={search} onChange={e => setSearch(e.target.value)} />
-          </label>
-          <label className="form-row">Статус
-            <select aria-label="Статус заявки" value={status} onChange={e => setStatus(e.target.value)}>
-              <option value="">Все статусы</option>
-              {[...new Map(forms.map(f => [f.status, f.status_label || f.status]))].map(([key,label]) =>
-                <option key={key} value={key}>{label}</option>)}
-              {status && !forms.some(f => f.status === status) && <option value={status}>{status}</option>}
-            </select>
-          </label>
-          <label className="sec-check critical-filter"><input type="checkbox" checked={critical} onChange={e => setCritical(e.target.checked)} /> Только критические</label>
-          {(search || status || critical) && <button className="back-button" onClick={() => { setSearch(''); setStatus(''); setCritical(false); }}>Сбросить отбор</button>}
-        </>}
-        {!busy && <p className="queue-count" role="status">{registry ? 'Заключений' : 'Заявок'}: {rows.length}</p>}
+      {!selected && <div className="registry-tools">
+        {!USE_MOCK && <RegistryFilters rows={stageRows} filters={filters} change={setFilters} registry={false} />}
+        <div className="registry-summary">
+          {!USE_MOCK && <>
+            <label className="sec-check"><input type="checkbox" checked={critical} onChange={e => setCritical(e.target.checked)} /> Только критические</label>
+            {(Object.values(filters).some(Boolean) || critical || phase) &&
+              <button className="back-button" onClick={() => switchStage('')}>Сбросить отбор</button>}
+          </>}
+          {!busy && <span role="status">{registry ? 'Заключений' : 'Заявок'}: {rows.length}</span>}
+        </div>
       </div>}
       {busy && <p role="status">Обработка…</p>}
       {notice && <p role="status" className="sec-notice">{notice}</p>}
@@ -213,14 +223,16 @@ export function SecretaryPage() {
               <span className="request-title">{f.title || 'Без названия'}</span>
               {needsDecision(f) && <span className="critical">Несогласие с ЭЗ</span>}
               {registry ? <small>ЭЗ №{f.office?.registration?.number} от {f.office?.registration?.date} · v{f.conclusion?.version}</small>
-              : <><Deadline f={f} /><small className="queue-next-step">{nextStep(f)}</small></>}
+              : <><Deadline f={f} /><small className="queue-next-step">{!USE_MOCK && stages[1].states.includes(f.status) ? f.field_name : nextStep(f)}</small></>}
             </span>
-            <Status f={f} />
+            <span className="queue-action"><Status f={f} />
+              {!USE_MOCK && <strong>{stages[1].states.includes(f.status) ? 'Назначить группу' : 'Открыть'} →</strong>}
+            </span>
           </button>)}</div>
         </> : <div key={selected.id + '-' + selected.revision}>
           <div className="sec-tabs"><Status f={selected} />{assigning
-            ? <strong>{selected.title} · {selected.author_name}</strong> : <small>{selected.field_name}</small>}</div>
-          {prompt && <div className={'secretary-next-step' + (needsDecision(selected) ? ' is-blocked' : '')}>
+            ? <strong>{selected.title} · {selected.author_name}</strong> : <small>{selected.group_preview ? selected.author_name : selected.field_name}</small>}</div>
+          {prompt && !selected.group_preview && <div className={'secretary-next-step' + (needsDecision(selected) ? ' is-blocked' : '')}>
             <strong>{needsDecision(selected) ? 'Требуется дополнительное решение' : 'Следующий шаг'}</strong><p>{prompt}</p>
           </div>}
           {selected.status === 'rejected' && <p className="sec-notice">Ожидается доработка автора. Показана последняя поданная версия.</p>}
@@ -236,7 +248,9 @@ export function SecretaryPage() {
               <Inspection f={selected} run={run} />
             </details>
           </> : <>
-            <RecordInfo f={selected} />
+            {intake && selected.group_preview
+              ? <details className="request-card secretary-materials"><summary>{selected.title} · Сведения о заявке</summary><RecordInfo f={selected} /></details>
+              : <RecordInfo f={selected} />}
             {!!selected.assigned_group?.length && <section className="request-card">
               <h2>Экспертная группа</h2>
               {selected.assigned_group.map(member => <div key={member.id} className="group-member">
@@ -248,12 +262,11 @@ export function SecretaryPage() {
               </div>)}
             </section>}
             {intake ? <div className="intake-layout">
-              <div>
+              <Inspection f={selected} run={run} documents={<div>
                 <FileList f={selected} />
                 {(!selected.revision || !selected.certificates?.length) &&
                   <p className="hint-text">Для проверки нужна зафиксированная подача со справкой. Обновите карточку или верните заявку автору.</p>}
-              </div>
-              <Inspection f={selected} run={run} />
+              </div>} />
             </div> : <FileList key={selected.id} f={selected} />}
           </>}
           {selected.original_id && <section className="request-card">

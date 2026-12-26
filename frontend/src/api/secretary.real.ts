@@ -58,6 +58,19 @@ export const secretaryReal: SecretaryApi = {
   async execute(id, _revision, cmd) {
     if (cmd.kind === 'team') {
       if (!cmd.eventId) throw Error('Обновите карточку заявки');
+      if (cmd.start) {
+        const { inspection, fieldId } = cmd.start;
+        if (inspection && (!_revision || !inspection.certificateId)) throw Error('Обновите карточку заявки');
+        const result = await apiRequest<SecretaryCard>('/secretary/forms/' + id + '/start', {
+          method: 'POST', body: JSON.stringify({
+            field_id: fieldId, event_id: cmd.eventId, expert_ids: cmd.members, chair_id: cmd.chair,
+            inspection: inspection && { submission_id: _revision, certificate_id: inspection.certificateId,
+              marks: inspection.marks, note: inspection.note, originals: inspection.originals },
+          }),
+        });
+        if (result.id !== id || result.status !== 'under_review') throw Error('Обновите заявку и проверьте состав группы');
+        return card(result);
+      }
       await apiRequest('/secretary/forms/' + id + '/assign', {
         method: 'POST', body: JSON.stringify({
           expert_ids: cmd.members, chair_id: cmd.chair, event_id: cmd.eventId,

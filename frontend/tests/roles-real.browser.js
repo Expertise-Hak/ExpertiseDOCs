@@ -57,7 +57,9 @@ export async function testRolesReal() {
     if (init.headers.get('Authorization') !== 'Bearer access-'+role) throw Error('Unexpected authorization');
     if (path === '/logout' && init.method === 'POST') return new Response(null, { status: 204 });
     if (path === '/me') return Response.json({id:1,full_name:'Тест',email:'qa@example.org',role});
-    if (path === '/files/24' && ['IECC_secretary','expert'].includes(role)) return new Response(png);
+    if ((path === '/files/24' && role === 'IECC_secretary') ||
+        (path === '/files/24?preview=true' && role === 'expert')) return new Response(png);
+    if (role === 'admin' && ['/admin/users','/admin/fields'].includes(path)) return Response.json([]);
     if (role === 'admin' && path === '/admin/chairs')
       return Response.json([{id:8,full_name:'Тестовый эксперт',subdivision:'Отдел',revision:0,enabled:false}]);
     if (role === 'IECC_secretary') {
@@ -160,8 +162,11 @@ export async function testRolesReal() {
     await until(()=>!showEdition && contains('Нет действующих назначений'),'confirmed edition');
     one('.logout-button').click();
     await login('admin');
-    await until(()=>contains('Тестовый эксперт') && button('Выдать полномочия'),'admin chair controls');
-    if (one('table') || denied) throw Error('Unexpected fallback or endpoint');
+    await until(()=>button('Председатели'),'admin navigation');
+    button('Председатели').click();
+    await until(()=>contains('Тестовый эксперт') && button('Выдать полномочия') &&
+      !button('Выдать полномочия').disabled,'admin chair controls');
+    if (!one('table[aria-label="Полномочия председателя"]') || one('table[aria-label="Параметры маршрутов"]') || denied) throw Error('Unexpected fallback or endpoint');
     one('.logout-button').click();
     await until(()=>one('.login-card'),'logout');
     return 'Secretary and expert preview/download, return and draft, expert save and submit, admin chair controls';

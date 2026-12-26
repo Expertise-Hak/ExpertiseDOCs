@@ -27,12 +27,12 @@
   --brand-text: #333333;
 
   /* Application surfaces */
-  --bg: #F5F8FA;
+  --bg: #F3F6FB;
   --surface: #FFFFFF;
   --text: #333333;
   --text-strong: #172B3B;
   --text-muted: #526579;
-  --border: #DEE6EC;
+  --border: #DCE5EF;
   --border-control: #8297A8;
   --primary: #004278;
   --primary-hover: #00365F;
@@ -221,7 +221,8 @@ button:active:enabled, a.back-button:active { background: var(--cyan-highlight);
 }
 .dashboard-header {
   background: var(--surface);
-  border-bottom: var(--space-1) solid var(--brand-cyan);
+  border-bottom: 1px solid var(--border);
+  box-shadow: 0 3px 14px rgb(22 54 89 / 4%);
   min-height: var(--header-height);
   padding: 0 var(--space-6);
   grid-column: 1 / -1;
@@ -237,12 +238,13 @@ button:active:enabled, a.back-button:active { background: var(--cyan-highlight);
 .dashboard-user { margin-left: auto; min-width: 0; flex-wrap: wrap; }
 .dashboard-brand, .logout-button { flex: none; }
 .dashboard-nav { background: var(--surface); gap: var(--space-1); padding: var(--space-4); }
-.nav-button { text-align: left; border-color: transparent; color: var(--text); font-weight: 500; }
+.nav-button svg { flex: none; }
+.nav-button { display: flex; align-items: center; gap: 12px; min-height: 46px; text-align: left; border-color: transparent; color: var(--text); font-weight: 500; }
 .nav-button[aria-current]:enabled {
-  background: var(--cyan-highlight);
-  color: var(--primary);
+  background: var(--primary);
+  color: var(--surface);
   font-weight: 600;
-  box-shadow: inset var(--space-1) 0 var(--brand-cyan);
+  box-shadow: 0 4px 12px rgb(0 66 120 / 15%);
 }
 .menu-toggle { display: none; }
 .dashboard dialog {
@@ -639,4 +641,25 @@ input:disabled::file-selector-button { cursor: not-allowed; color: var(--disable
   .admin tr { height: auto; padding: var(--space-3) 0; border-top: 1px solid var(--border); }
   .admin td { display: block; padding: var(--space-1) 0; border: 0; }
   .admin td::before { content: attr(data-label); display: block; color: var(--text-muted); font-size: var(--font-small); }
+}
+
+/* Shared cabinet surfaces */
+.dashboard-header .role-badge, .requests-page .status-badge { border-radius: 20px; padding: 5px 11px; }
+.dashboard-user strong { font-weight: 600; }
+.requests-page h1, .wizard-page h1 { letter-spacing: -.025em; color: #102f50; font-weight: 700; }
+.requests-page h2 { letter-spacing: -.015em; }
+.requests-page :is(.requests-list:not(:empty), .request-card, .account-roster-list, .certificate-card),
+.wizard-page .wizard-content { border-radius: 15px; box-shadow: 0 4px 16px rgb(29 60 92 / 4%); }
+.requests-page :is(input:not([type=checkbox],[type=radio]), select, textarea), .wizard-content :is(input:not([type=checkbox],[type=radio]), select, textarea) {
+  border-radius: 9px;
+}
+.requests-page :is(input:not([type=checkbox],[type=radio]), select, textarea):enabled:not(:hover,:focus,[aria-invalid=true]) {
+  border-color: #93a6bc;
+}
+.requests-page :is(.new-request-button, .save-draft-button, .withdraw-button), .dashboard-nav .nav-button { border-radius: 9px; }
+.requests-page .new-request-button:enabled { box-shadow: 0 3px 8px rgb(0 66 120 / 14%); }
+.requests-page .request-title { font-size: 1rem; line-height: 1.45; color: #153858; }
+.requests-page .request-row-main { gap: 6px; }
+@media (prefers-reduced-motion: no-preference) {
+  .nav-button, .requests-page button, .commission-option { transition: border-color .15s, box-shadow .15s; }
 }
