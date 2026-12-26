@@ -1,5 +1,7 @@
 import { clearFilters, filterRegistry, RegistryFilters } from './RegistryFilters';
 import { EditionPanel } from './EditionPanel';
+import { ConclusionRegistry, IssueConclusion } from './ConclusionRegistry';
+import { PreviousOpinions } from './PreviousOpinions';
 import { decisions } from '../api/expertRules';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { currentCertificate } from '../api/authorRules';
@@ -16,6 +18,7 @@ import type { Form } from '../types';
 import { DashboardPage } from './DashboardPage';
 import { Status, Deadline, RecordInfo } from './RequestInfo';
 import { MemoPanel } from './MemoPanel';
+import { ExternalReviewReal } from './ExternalReviewReal';
 import { Assignment, ConclusionDraft, ExternalReview, Inspection, Issue, ReturnAfterReview, Review, RouteSelection } from './SecretaryActions';
 import './secretaryWorkspace.css';
 
@@ -27,12 +30,14 @@ function needsDecision(f: Form) {
 
 function nextStep(f: Form) {
   if (needsDecision(f)) return 'Есть несогласие: утверждение этой версии остановлено. Требуется дополнительное решение по заявке.';
+  if (f.repeat_group) return 'Проверьте исправления перед повторной передачей той же комиссии.';
   if (f.status === 'submitted' || f.status === 'values_check') return 'Проверьте комплект и примите заявку или верните её автору. Группу можно подобрать сразу. Доступ откроется после назначения.';
   if (f.status === 'accepted') return 'Выберите экспертов и председателя группы.';
   if (f.status === 'under_review') return 'Комиссия работает с материалом. Следите за мнениями и сроком.';
+  if (f.status === 'external') return 'Согласуйте служебную записку и зафиксируйте ответ внешней экспертизы.';
   if (f.status === 'awaiting_approvement') return f.edition || f.office?.registration
     ? 'ЭЗ зарегистрировано. Дождитесь согласия комиссии и утверждения председателем.'
-    : 'Проверьте собранные мнения, подготовьте текст и зарегистрируйте общую версию ЭЗ.';
+    : 'Проверьте мнения. Верните материал автору с замечаниями или подготовьте и зарегистрируйте ЭЗ.';
   if (f.status === 'approved') return 'ЭЗ утверждено. Автор может получить свой экземпляр.';
   if (f.status === 'archived') return 'Заявка завершена и находится в архиве.';
   return '';
@@ -123,8 +128,11 @@ export function SecretaryPage() {
     { key: '', name: 'Все заявки', states: [] },
     { key: 'team', name: 'Назначить группу', states: ['submitted', 'values_check', 'accepted'] },
     { key: 'review', name: 'На экспертизе', states: ['under_review'] },
+    { key: 'external', name: 'Дополнительная экспертиза', states: ['external'] },
     { key: 'result', name: 'Заключения', states: ['awaiting_approvement', 'approved', 'archived'] },
+    { key: 'registry', name: 'Реестр ЭЗ и архив', states: ['approved', 'archived'] },
   ];
+  const registryList = !USE_MOCK && phase === 'registry' && !selected;
   const [critical, setCritical] = useState(false);
   const assigning = !USE_MOCK && selected?.status === 'accepted';
   const intake = !USE_MOCK && selected && ['submitted','values_check'].includes(selected.status);
@@ -201,10 +209,10 @@ export function SecretaryPage() {
           {!selected && registry && USE_MOCK && <button className="save-draft-button" disabled={busy || !rows.length}
             onClick={() => perform(async () => downloadBlob(await secretaryApi.exportRegistry(), 'conclusions.csv'))}>Экспорт CSV</button>}
           {selected && <button className="back-button" disabled={busy} onClick={() => load()}>← К реестру</button>}
-          <button className="save-draft-button" disabled={busy} onClick={() => load(selected?.id)}>Обновить</button>
+          {!registryList && <button className="save-draft-button" disabled={busy} onClick={() => load(selected?.id)}>Обновить</button>}
         </div>
       </div>
-      {!selected && <div className="registry-tools">
+      {!selected && !registryList && <div className="registry-tools">
         {!USE_MOCK && <RegistryFilters rows={stageRows} filters={filters} change={setFilters} registry={false} />}
         <div className="registry-summary">
           {!USE_MOCK && <>
@@ -219,12 +227,12 @@ export function SecretaryPage() {
       {notice && <p role="status" className="sec-notice">{notice}</p>}
       {error && <div role="alert" className="error">{error} <button className="back-button" onClick={() => load(retry)}>Обновить данные</button></div>}
       <fieldset disabled={busy}>
-        {!selected ? <>
+        {registryList ? <ConclusionRegistry open={load} /> : !selected ? <>
           {!busy && !error && !rows.length && <p className="empty-state">{registry ? 'Утверждённых ЭЗ пока нет' :
             forms.length ? 'По выбранным условиям заявок нет. Сбросьте отбор или измените запрос.' : 'Новых заявок пока нет'}</p>}
           <div className="requests-list">{rows.map(f => <button key={f.id} className="request-row" onClick={() => load(f.id)}>
             <span className="request-row-main">
-              <span className="request-id">№{f.id} · {f.author_name}{f.version && (f.version > 1 ? ' · Повторная подача v' + f.version : ' · Первичная подача')}</span>
+              <span className="request-id">№{f.id} · {f.author_name}{!!f.version && (f.version > 1 ? ' · Повторная подача v' + f.version : ' · Первичная подача')}</span>
               <span className="request-title">{f.title || 'Без названия'}</span>
               {needsDecision(f) && <span className="critical">Несогласие с ЭЗ</span>}
               {registry ? <small>ЭЗ №{f.office?.registration?.number} от {f.office?.registration?.date} · v{f.conclusion?.version}</small>
@@ -237,7 +245,7 @@ export function SecretaryPage() {
         </> : <div key={selected.id + '-' + selected.revision}>
           <div className="sec-tabs"><Status f={selected} />{assigning
             ? <strong>{selected.title} · {selected.author_name}</strong> : <small>{selected.group_preview ? selected.author_name : selected.field_name}</small>}</div>
-          {prompt && !selected.group_preview && <div className={'secretary-next-step' + (needsDecision(selected) ? ' is-blocked' : '')}>
+          {prompt && (!selected.group_preview || selected.repeat_group) && <div className={'secretary-next-step' + (needsDecision(selected) ? ' is-blocked' : '')}>
             <strong>{needsDecision(selected) ? 'Требуется дополнительное решение' : 'Следующий шаг'}</strong><p>{prompt}</p>
           </div>}
           {selected.status === 'rejected' && <p className="sec-notice">Ожидается доработка автора. Показана последняя поданная версия.</p>}
@@ -278,6 +286,7 @@ export function SecretaryPage() {
             <h2>Повторная экспертиза по заявке №{selected.original_id}</h2>
             <p>{selected.changes}</p>
           </section>}
+          <PreviousOpinions rows={selected.previous_opinions} />
           {!!selected.opinions?.length && <section className="request-card">
             <h2>Подтверждённые мнения</h2>
             {selected.opinions.map(({assignment_id, opinion, version, recorded_at, documents}, index) => <details key={assignment_id ?? index}>
@@ -292,6 +301,9 @@ export function SecretaryPage() {
               </Suspense>}
             </details>)}
           </section>}
+          {!USE_MOCK && selected.status === 'external' && <ExternalReviewReal form={selected} secretary refresh={() => load(selected.id)} />}
+          {!USE_MOCK && ['approved','archived'].includes(selected.status) &&
+            <IssueConclusion form={selected} reload={() => load(selected.id)} />}
           {selected.edition && <EditionPanel edition={selected.edition} />}
           {!USE_MOCK && !selected.edition && selected.status === 'awaiting_approvement' && <>
             <ConclusionDraft key={selected.id} form={selected} reload={() => load(selected.id)} />
@@ -301,6 +313,7 @@ export function SecretaryPage() {
             {['submitted','values_check'].includes(selected.status) && <Inspection f={selected} run={run} />}
             {selected.status === 'accepted' && <Assignment f={selected} run={run} />}
             {['under_review','collected'].includes(selected.status) && <Review f={selected} run={run} />}
+            {selected.status === 'collected' && <ReturnAfterReview f={selected} run={run} />}
             {selected.status === 'external' && <>
               {selected.memo && <MemoPanel form={selected} secretary onChange={updated} />}
               <ExternalReview f={selected} run={run} />

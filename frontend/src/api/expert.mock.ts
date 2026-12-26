@@ -7,7 +7,7 @@ import { mockUser } from './auth';
 import { ApiError } from './client';
 import { clauses, formDocuments, normalize, opinionText, reviewErrors } from './expertRules';
 import { store } from './mockStore';
-import { assignmentIndex, disputed, hasAssignment, last, opinions } from './secretaryRules';
+import { assignmentIndex, disputed, hasAssignment, last, opinions, previousOpinions } from './secretaryRules';
 
 const actor = () => mockUser('expert').id;
 const sampleDocument = { id: -1, name: 'Материал для проверки.pdf', label: 'Демо PDF', type: 'material' as const };
@@ -54,6 +54,7 @@ function card(f: Form, expert: number, drafts: ReviewDraft[] = [], detail = true
     summary.external ? 'Требуется обработка секретарём' : summary.missing ? 'Запрошено уточнение сведений' :
     signed ? 'Мнение подписано' : draft ? 'Есть черновик' : 'Ожидается ваше мнение';
   const isChair = chairs(f, expert);
+  form.previous_opinions = previousOpinions(f, isChair ? undefined : expert);
   return { id: f.id, form, round, draftAssignment: assignmentIndex(f, expert), signed, draft,
     documents: detail ? documents(f) : [], final, notice, isChair,
     commission: isChair && detail ? chairReview(f, summary) : undefined,

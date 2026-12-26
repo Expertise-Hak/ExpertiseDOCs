@@ -4,6 +4,7 @@ import { apiRequest } from '../api/client';
 import { roles } from '../api/admin.interface';
 import type { Role } from '../types';
 import './adminWorkspace.css';
+import { AdminDialog, allAccounts } from './AdminControls';
 
 interface Account { id: number; full_name: string; email: string; role: Role | null; status: 'active' | 'blocked'; last_login: string | null }
 
@@ -61,6 +62,7 @@ function AccessEditor({ account, reload, close }: { close: () => void; account: 
 }
 
 export function UserRoster() {
+  const [creating, create] = useState(false);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [editing, edit] = useState<Account>();
   const [search, setSearch] = useState('');
@@ -73,7 +75,7 @@ export function UserRoster() {
     if (pending.current) return;
     pending.current = true;
     setBusy(true); setError('');
-    try { setAccounts(await apiRequest<Account[]>('/admin/users', { cache: 'no-store' })); }
+    try { setAccounts(await allAccounts<Account>()); }
     catch (e) { setError((e as Error).message); }
     finally { pending.current = false; setBusy(false); }
   }
@@ -82,7 +84,29 @@ export function UserRoster() {
     `${a.full_name} ${a.email}`.toLowerCase().includes(search.trim().toLowerCase()));
   return <section className="user-roster">
     <div className="workspace-section-heading"><h1>Реестр пользователей</h1>
-      <button className="save-draft-button" disabled={busy} onClick={load}>Обновить пользователей</button></div>
+      <div className="request-actions">
+        <button className="save-draft-button" disabled={busy} onClick={load}>Обновить пользователей</button>
+        <button className="new-request-button" disabled={busy} onClick={() => create(true)}>Создать пользователя</button>
+      </div></div>
+    {creating && <AdminDialog title="Новый пользователь" close={() => create(false)} submit="Создать"
+      save={async values => {
+        const full_name = String(values.get('full_name')).trim();
+        const password = String(values.get('password'));
+        if (full_name.length < 2) throw Error('Укажите ФИО.');
+        if (new TextEncoder().encode(password).length > 72) throw Error('Сократите пароль до 72 байт.');
+        await apiRequest('/admin/users', { method: 'POST', body: JSON.stringify({
+          full_name, password, email: values.get('email'), role_name: values.get('role'),
+        }) });
+        create(false); setRole(''); setStatus(''); setSearch(String(values.get('email'))); await load();
+      }}>
+      <label className="form-row">ФИО<input name="full_name" required minLength={2} maxLength={255} /></label>
+      <label className="form-row">Email<input name="email" type="email" required autoComplete="off" /></label>
+      <label className="form-row">Пароль<input name="password" type="password" autoComplete="new-password" required minLength={8} maxLength={72} /></label>
+      <label className="form-row">Роль<select name="role">
+        {Object.entries(roles).map(([key, title]) => <option key={key} value={key}>{title}</option>)}
+      </select></label>
+      <small>Для назначения экспертом добавьте профиль в разделе «Реестр экспертов».</small>
+    </AdminDialog>}
     <div className="requests-filters">
       <label className="form-row">ФИО или email<input type="search" value={search} onChange={e => setSearch(e.target.value)} /></label>
       <label className="form-row">Роль<select value={role} onChange={e => setRole(e.target.value)}>
@@ -101,7 +125,7 @@ export function UserRoster() {
       {!!rows.length && <Table title="Пользователи" key={JSON.stringify([search, role, status])} rows={rows}
         columns={['ФИО и email', 'Роль', 'Статус', 'Последний вход', 'Доступ']}
         cells={a => [
-          <><strong>{a.full_name}</strong><small>{a.email}</small></>,
+          <><strong>{a.full_name}</strong><small>{a.email}</small><small>ID {a.id}</small></>,
           a.role ? roles[a.role] : 'Роль не назначена',
           <span className={'status-badge ' + (a.status === 'active' ? 'tone-success' : 'tone-error')}>
             {a.status === 'active' ? 'Активен' : 'Заблокирован'}

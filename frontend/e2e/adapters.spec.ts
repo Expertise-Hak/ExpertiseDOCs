@@ -1,5 +1,14 @@
 import { expect, test } from '@playwright/test';
 
+test('request lifecycle contracts', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const suite = await import('/tests/contracts.browser.js');
+    return suite.testContracts();
+  });
+  expect(result.contracts).toBeGreaterThan(0);
+});
+
 test('file adapters enforce role-scoped preview and S3 download contracts', async ({ page }, info) => {
   await page.goto('/');
   await expect(page.getByRole('button', { name: 'Войти', exact: true })).toBeVisible();

@@ -52,7 +52,7 @@ export async function testContracts() {
     check(page.length === 101 && page[100].type === 'thesis' && page[0].print_sheets === '2', 'pagination and wire types');
     handle = (url,init) => {
       const body = JSON.parse(init.body);
-      check(body.type === 'theses' && body.field === 'Физика' && !('contact' in body) && !('student' in body), 'wire draft');
+      check(body.type === 'theses' && body.field === 'Физика' && body.contact === null && body.student === false, 'wire draft');
       return response(form,201);
     };
     await author.createForm(draftOf(form));
@@ -86,22 +86,26 @@ export async function testContracts() {
       if (url === '/secretary/forms') return response([form, submitted]);
       if (url.endsWith('/returns')) return response([]);
       if (url.endsWith('/return')) {
-        check(JSON.parse(init.body).reason === 'Исправьте файл', 'reason');
+        const body = JSON.parse(init.body);
+        check(body.reason === 'Исправьте файл' && body.event_id === 12 && !body.share_documents, 'reason');
         return response({...form,status:'rejected'});
       }
-      if (url.endsWith('/conclusion')) return response({id:2,form_id:8,status:'draft',version:3});
+      if (url.endsWith('/conclusion')) {
+        check(JSON.parse(init.body).event_id === 23, 'draft tied to displayed review');
+        return response({id:2,form_id:8,status:'draft',version:3});
+      }
       return response(submitted);
     };
     check((await secretaryReal.list()).length === 1,'hide drafts');
-    check((await secretaryReal.execute(8,undefined,{kind:'return',reason:'Исправьте файл',note:''})).status==='rejected','return');
-    check(await createConclusionDraft(8,'Текст') === 3,'draft only');
+    check((await secretaryReal.execute(8,undefined,{kind:'return',reason:'Исправьте файл',note:'',eventId:12})).status==='rejected','return');
+    check(await createConclusionDraft(8,'Текст',23) === 3,'draft only');
     handle = (url,init) => {
       if (url === '/expert/assignments') return response([{assignment_id:5,review_status:'draft'}]);
       if (url.endsWith('/5')) return response({assignment_id:5,form:{...form,status:'under_review'}});
       if (url.endsWith('/review-options')) return response([{id:88,code:'А',label:'Тест'}]);
       const data = JSON.parse(init.body);
       check(url === '/expert/assignments/5/review' && init.method === 'PUT' && data.option_ids[0]===88, 'review DTO');
-      return response({id:1,assignment_id:5,status:data.submit?'submitted':'draft'});
+      return response({id:1,assignment_id:5,updated_at:'2026-12-01T10:00:00Z',status:data.submit?'submitted':'draft'});
     };
     check((await expertReal.list())[0].form.type === 'thesis','assignment');
     const options = await reviewOptions(new AbortController().signal);

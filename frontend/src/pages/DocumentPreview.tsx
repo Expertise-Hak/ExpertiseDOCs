@@ -7,7 +7,7 @@ import type { Assignment, Attachment } from '../api/expert.interface';
 import { wordText } from '../api/wordPreview';
 import { checkFile } from '../api/authorRules';
 import { downloadBlob, fileSize } from '../api/download';
-import { USE_MOCK } from '../api/client';
+import { apiRequest, USE_MOCK } from '../api/client';
 
 const ReviewEditor = lazy(() => import('./ReviewEditor'));
 
@@ -102,6 +102,45 @@ export function DocumentActions({ previewLoad, ...props }: DocumentProps & { pre
   </div>;
 }
 
+function ReviewHints({ item, doc }: { item: Assignment; doc: Attachment }) {
+  interface Hint {
+    page: number; label: string; reason: string; quote: string; before: string; after: string;
+  }
+  const [open, setOpen] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{ hints: Hint[]; notice: string }>();
+  const [error, fail] = useState('');
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setResult(undefined); fail('');
+    apiRequest<{ hints: Hint[]; notice: string }>(
+      `/expert/assignments/${item.id}/documents/${doc.id}/review/hints`, { cache: 'no-store' })
+      .then(value => { if (active) setResult(value); })
+      .catch(e => { if (active) fail((e as Error).message || 'Не удалось загрузить подсказки'); });
+    return () => { active = false; };
+  }, [open, attempt, item.id, doc.id]);
+  return <section className="request-card">
+    <h3>Подсказки по фрагментам</h3>
+    <p className="hint-text">Автоматические подсказки могут ошибаться. Проверьте текст самостоятельно. Они не меняют мнение и не блокируют решение.</p>
+    {!open ? <button type="button" className="back-button" onClick={() => setOpen(true)}>Проверить фрагменты</button> : <>
+      {!result && !error && <p role="status">Ищем фрагменты в PDF…</p>}
+      {error && <p role="alert" className="error">{error}
+        <button type="button" className="back-button" onClick={() => setAttempt(value => value + 1)}>Повторить</button>
+      </p>}
+      {result && <>
+        <p className="hint-text">{result.notice}</p>
+        {!result.hints.length ? <p role="status">Подсказок нет. Это не подтверждает отсутствие ограничений.</p> :
+          result.hints.map((hint, index) => <article key={index} className="sec-divider">
+            <strong>{hint.label} · страница {hint.page}</strong>
+            <p>{hint.before}<mark>{hint.quote}</mark>{hint.after}</p>
+            <p>{hint.reason}</p>
+          </article>)}
+      </>}
+    </>}
+  </section>;
+}
+
 function ReviewMaterialPreview({ item, doc, user, version }: {
   item: Assignment;
   doc: Attachment;
@@ -143,6 +182,8 @@ export function DocumentPreview({ item, documentVersions, onSaved }: {
       <ReviewEditor key={user.id + ':' + doc.id} item={item} doc={doc} expert={user} onClose={() => setEditing(false)}
         onSaved={version => onSaved(doc.id, version)} />
     </Suspense>}
+      {!USE_MOCK && user?.role === 'expert' && item.form.status === 'under_review' && doc?.type === 'material' &&
+        <ReviewHints key={item.id + ':' + doc.id + ':' + documentVersions[doc.id]} item={item} doc={doc} />}
     <div className="certificate-actions">
       <a target="_blank" rel="noreferrer" href="https://www.hse.ru/exportcontrol/spiski">Списки контролируемых товаров и технологий</a>
       <a target="_blank" rel="noreferrer" href="https://ecguide.ru/">ecguide.ru</a>

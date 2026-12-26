@@ -8,7 +8,7 @@ import { ApiError } from './client';
 import { MOCK_FIELDS } from './mock';
 import { store } from './mockStore';
 import { demoLimits, acceptanceError, checks, expertName, last, opinions, reasons, registered,
-  registryCsv, routeFor, teamError } from './secretaryRules';
+  previousOpinions, registryCsv, routeFor, teamError } from './secretaryRules';
 
 const secretary = () => mockUser('IECC_secretary');
 function visible(f: Form) {
@@ -34,7 +34,14 @@ function view(f: Form): Form {
       history: f.history?.filter(h => Date.parse(h.created_at) <= Date.parse(returnedAt)) };
   }
   const date = f.first_disclosure_date || f.publication_date;
-  return { ...f, is_critical: !!date && workingDays(date) <= 15 };
+  const team = last(f.office?.teams);
+  const repeat = team && ['submitted','values_check'].includes(f.status) ? {
+    members: team.members.map(id => ({ id, name: expertName(id), chair: team.chair === id })),
+    submission_version: last(f.office?.opinions)?.version ?? null, chair_id: team.chair,
+    issue: teamError(f, team, true) || null,
+  } : null;
+  return { ...f, repeat_group: repeat, previous_opinions: previousOpinions(f),
+    is_critical: !!date && workingDays(date) <= 15 };
 }
 
 function allowed(f: Form, ...statuses: Form['status'][]) {
@@ -104,13 +111,26 @@ function apply(f: Form, cmd: Command, { user, now, attach, prepared, forms }: Mu
       const issue = acceptanceError(f);
       if (issue) throw Error(issue);
       o.accepted = { at: now, number: f.id, submitted: f.submitted_at! };
+      const previous = last(o.teams);
+      if (previous) {
+        const conflict = teamError(f, previous, true);
+        if (conflict) throw Error(conflict);
+        if (routeFor(f.field_name ?? '') !== o.route) throw Error('Проверьте маршрут комиссии');
+        (o.teams ??= []).push({ ...previous, at: now });
+        o.round = (o.round ?? 1) + 1;
+        f.status = 'under_review';
+        return 'Повторная экспертиза той же комиссией • версия ' + f.version;
+      }
       f.status = 'accepted';
       return 'Принята заявка №' + f.id + ' • версия ' + f.version;
     }
     case 'return': {
-      allowed(f, 'submitted', 'values_check');
-      if (!reasons.includes(cmd.reason)) throw Error('Выберите причину возврата');
-      const reason = [cmd.reason, cmd.note.trim()].filter(Boolean).join(' — ');
+      allowed(f, 'submitted', 'values_check', 'accepted', 'collected');
+      if (f.status !== 'collected' && !reasons.includes(cmd.reason)) throw Error('Выберите причину возврата');
+      const reason = [cmd.reason.trim(), cmd.note.trim()].filter(Boolean).join(' — ');
+      if (cmd.reason.trim().length < 3 || reason.length > 4000) throw Error('Укажите причину от 3 до 4000 символов');
+      if (f.status === 'collected' && !opinions(f).complete) throw Error('Дождитесь всех мнений');
+      delete o.accepted;
       if (!last(f.versions) && f.submitted_at) {
         f.versions = [{ version: f.version!, submitted_at: f.submitted_at, data: draftOf(f),
           files: structuredClone(f.files), certificate_version: currentCertificate(f)?.version }];

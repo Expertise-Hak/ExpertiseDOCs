@@ -97,7 +97,7 @@ def migrate():
                 cursor.execute(sql.SQL(
                     "REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER "
                     "ON TABLE public.chair_authority_events, public.form_commissions, public.form_submissions, public.opinion_records, "
-                    "public.registered_conclusions, public.conclusion_confirmations FROM {}"
+                    "public.registered_conclusions, public.conclusion_confirmations, public.audit_logs FROM {}"
                 ).format(sql.Identifier(api_user)))
 
 

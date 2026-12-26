@@ -2,7 +2,7 @@ import { apiRequest } from '../api/client';
 import { DateField } from './DateField';
 import { dateError, emailError } from '../api/validation';
 import { useFieldError } from './useFieldError';
-import { useId, useRef, useState } from 'react';
+import { lazy, Suspense, useId, useRef, useState } from 'react';
 import { createConclusionDraft } from '../api/secretary.real';
 import { acceptanceError, checks, demoLimits, exclusion, expertName, experts, last, opinions,
   reasons, registered, routeFor, suggest, teamError } from '../api/secretaryRules';
@@ -19,7 +19,8 @@ export interface ActionProps {
 
 export function ConclusionDraft({ form, reload }: { form: Form; reload: () => void }) {
   const id = form.id;
-  const [text, setText] = useState(form.conclusion_drafts?.[0]?.content ?? '');
+  const proposal = form.conclusion_proposal;
+  const [text, setText] = useState(form.conclusion_drafts?.[0]?.content ?? proposal?.text ?? '');
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState<number | undefined>(form.conclusion_drafts?.[0]?.version);
   const [number, setNumber] = useState('');
@@ -46,18 +47,25 @@ export function ConclusionDraft({ form, reload }: { form: Form; reload: () => vo
     pending.current = true;
     setBusy(true);
     setError('');
-    try { setVersion(await createConclusionDraft(id, text)); }
+    try { setVersion(await createConclusionDraft(id, text, form.event_id)); }
     catch (e) { setError(e instanceof Error ? e.message : 'Не удалось сохранить черновик'); }
     finally { pending.current = false; setBusy(false); }
   }
   return <section className="request-card">
     <h2>Черновик заключения</h2>
-    <p className="hint-text">Сохранение создаёт новую версию. Черновик не является утверждённым заключением.</p>
+    {proposal?.issue && <p className="critical" role="alert">{proposal.issue}</p>}
+    <p className="hint-text">Проверьте текст перед сохранением. Каждое сохранение создаёт новую версию.</p>
+    {proposal?.text && (proposal.text === text ? <p className="sec-notice">Текст сформирован по согласованным мнениям комиссии.</p> :
+      <button type="button" className="back-button" disabled={busy} onClick={() => {
+        if (text.trim() && !confirm('Заменить текущий текст формулировками из мнений комиссии?')) return;
+        setText(proposal.text!);
+        setVersion(undefined);
+      }}>Сформировать по мнениям комиссии</button>)}
     {form.conclusion_drafts?.map(d => <details key={d.version}>
       <summary>Черновик №{d.version}</summary><p style={{whiteSpace:'pre-wrap'}}>{d.content}</p>
     </details>)}
     <label className="form-row">Текст заключения *
-      <textarea required value={text} disabled={busy} onChange={e => { setText(e.target.value); setVersion(undefined); }} />
+      <textarea required rows={8} maxLength={20000} value={text} disabled={busy} onChange={e => { setText(e.target.value); setVersion(undefined); }} />
     </label>
     <button className="save-draft-button" disabled={busy || !text.trim() || version !== undefined} onClick={save}>
       {busy ? 'Сохранение…' : 'Создать черновик'}</button>
@@ -69,7 +77,7 @@ export function ConclusionDraft({ form, reload }: { form: Form; reload: () => vo
       <label className="form-row">Дата регистрации
         <input type="date" value={day} disabled={busy} onChange={e => setDay(e.target.value)} />
       </label>
-      <button className="new-request-button" disabled={busy || !number.trim() || !day} onClick={register}>
+      <button className="new-request-button" disabled={busy || !!proposal?.issue || !number.trim() || !day} onClick={register}>
         Подтвердить комплект и зарегистрировать ЭЗ
       </button>
     </>}
@@ -95,7 +103,8 @@ export function Inspection({ f, run, documents }: ActionProps & { documents?: Re
   const issue = USE_MOCK ? acceptanceError(f, { marks, version: f.version ?? 0 })
     : !cert?.signed_at || !cert.scan ? 'Нужны подписанная справка и скан'
     : items.some(([key]) => !marks[key]) ? 'Завершите проверку комплекта' : '';
-  const preview = !USE_MOCK && f.status !== 'accepted' && f.group_preview;
+  const preview = !USE_MOCK && !f.repeat_group && f.status !== 'accepted' && f.group_preview;
+  const repeat = f.repeat_group;
   const [panel, setPanel] = useState<'team' | 'documents' | 'return'>('team');
   function openPanel(next: typeof panel) {
     setPanel(next);
@@ -118,6 +127,11 @@ export function Inspection({ f, run, documents }: ActionProps & { documents?: Re
       {documents}
       {(USE_MOCK || (f.revision && cert && f.status !== 'accepted')) && <section className="request-card" id="intake-check" tabIndex={-1}>
         <h2>Проверка комплекта · v{f.version}</h2>
+      {repeat && <section>
+        <h3>Повторная экспертиза той же комиссией</h3>
+        {repeat.members.map(m => <p key={m.id}>{m.name || 'Профиль недоступен'} · {m.chair ? 'Председатель' : 'Эксперт'}</p>)}
+        {repeat.issue && <p role="alert" className="error">{repeat.issue}. Обратитесь к администратору и обновите карточку после устранения причины.</p>}
+      </section>}
         {!USE_MOCK && <div className="intake-progress">
           <progress aria-label="Проверено пунктов" max={items.length} value={items.filter(([key]) => marks[key]).length} />
           <span>{items.filter(([key]) => marks[key]).length} из {items.length}</span>
@@ -137,8 +151,10 @@ export function Inspection({ f, run, documents }: ActionProps & { documents?: Re
             onClick={() => run({ kind: 'check', ...inspection })}>Сохранить проверку</button>
           {preview && <button className="new-request-button" disabled={!!issue}
             onClick={() => openPanel('team')}>К назначению группы</button>}
-          <button className={preview ? 'back-button' : 'new-request-button'} disabled={!!issue} aria-describedby={issue ? issueId : undefined}
-            onClick={() => run({ kind: 'accept', inspection: dirty || !USE_MOCK ? inspection : undefined }, 'Принять проверенную заявку №' + f.id + '?')}>{preview ? 'Принять без назначения' : 'Принять заявку'}</button>
+        <button className={preview ? 'back-button' : 'new-request-button'} disabled={!!issue || !!repeat?.issue} aria-describedby={issue ? issueId : undefined}
+          onClick={() => run({ kind: 'accept', inspection: dirty || !USE_MOCK ? inspection : undefined },
+            repeat ? 'Принять исправления и передать той же комиссии?' : 'Принять проверенную заявку №' + f.id + '?')}>
+          {repeat ? 'Принять и передать той же комиссии' : preview ? 'Принять без назначения' : 'Принять заявку'}</button>
         </div>
         {issue && <small id={issueId} role="status" className="hint-text">{issue}</small>}
       </section>}
@@ -157,22 +173,35 @@ export function Inspection({ f, run, documents }: ActionProps & { documents?: Re
       </label>}
       {!USE_MOCK && reasonField.hint}
       <button className="withdraw-button" disabled={!reason || (!USE_MOCK && reason.trim().length < 3)}
-        onClick={() => run({ kind: 'return', reason, note: comment }, 'Вернуть автору с причиной «' + reason + '»?')}>Вернуть на доработку</button>
+        onClick={() => run({ kind: 'return', reason, note: comment, eventId: f.event_id }, 'Вернуть автору с причиной «' + reason + '»?')}>Вернуть на доработку</button>
     </section>
   </>;
 }
 
+const ReturnedReviewPdf = lazy(() => import('./ReturnedReviewPdf'));
+
 export function ReturnAfterReview({ f, run }: ActionProps) {
   const [reason, setReason] = useState('');
+  const [shareDocuments, setShare] = useState(false);
+  const field = useFieldError(reason.trim().length < 3 ? 'Укажите не менее трёх символов' : '');
   return <section className="request-card">
     <h2>Возврат с замечаниями экспертов</h2>
-    <p>Автор получит подтверждённый PDF от каждого эксперта.</p>
-    <label className="form-row">Причина возврата
-      <textarea required minLength={3} maxLength={4000} value={reason} onChange={event => setReason(event.target.value)} />
+    <p>Передайте автору только разрешённые рекомендации без имён экспертов и служебных сведений.</p>
+    <label className="form-row">Причина возврата и рекомендации автору *
+      <textarea required {...field.props} minLength={3} maxLength={4000} value={reason} onChange={event => setReason(event.target.value)} />
     </label>
+    {field.hint}
+    {!USE_MOCK && !!f.review_documents?.length && <>
+      <p>Перед отправкой проверьте все файлы. Содержимое и метаданные PDF передаются без изменений.</p>
+      <Suspense fallback={<p>Загрузка просмотра…</p>}>
+        {f.review_documents.map(document => <ReturnedReviewPdf key={document.id} formId={f.id} document={document} preview />)}
+      </Suspense>
+      <label className="sec-check"><input type="checkbox" checked={shareDocuments}
+        onChange={event => setShare(event.target.checked)} />Разрешаю передачу всех проверенных PDF с замечаниями автору</label>
+    </>}
     <button className="withdraw-button" disabled={reason.trim().length < 3}
-      onClick={() => run({ kind: 'return', reason: reason.trim(), note: '' },
-        'Вернуть заявку №' + f.id + ' и передать автору PDF с замечаниями экспертов?')}>Вернуть на доработку</button>
+      onClick={() => run({ kind: 'return', reason: reason.trim(), note: '', eventId: f.event_id, shareDocuments },
+        'Вернуть заявку №' + f.id + (shareDocuments ? ' с PDF замечаний?' : ' только с указанной причиной?'))}>Вернуть на доработку</button>
   </section>;
 }
 

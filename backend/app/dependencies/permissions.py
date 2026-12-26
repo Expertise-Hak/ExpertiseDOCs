@@ -24,6 +24,7 @@ SECRETARY_VISIBLE_STATUSES = (
     FormStatus.VALUES_CHECK,
     FormStatus.ACCEPTED,
     FormStatus.UNDER_REVIEW,
+    FormStatus.EXTERNAL,
     FormStatus.AWAITING_APPROVEMENT,
     FormStatus.APPROVED,
     FormStatus.ARCHIVED,

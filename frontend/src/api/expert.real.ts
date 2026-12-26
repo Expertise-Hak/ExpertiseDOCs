@@ -33,21 +33,23 @@ export async function saveReview(id: number, option_ids: number[], reason: strin
 export const expertReal: ExpertApi = {
   async list() {
     const rows = await apiRequest<(Omit<AssignmentRow['form'], 'id' | 'status'> & {
-      assignment_id: number; form_id: number; review_status: string | null; is_chair: boolean;
+      assignment_id: number; form_id: number; review_status: string | null; is_chair: boolean; submission_version?: number;
     })[]>('/expert/assignments', { cache: 'no-store' });
     return Promise.all(rows.map(async row => {
       const notice = row.review_status === 'draft' ? 'Есть сохранённый черновик' : undefined;
       // Older API deployments only return assignment identifiers.
       if (!('title' in row)) return { ...await expertReal.get(row.assignment_id), notice };
       return { id: row.assignment_id, notice, isChair: row.is_chair,
-        form: { id: row.form_id, title: row.title, author_name: row.author_name, status: 'under_review' as const,
+        form: { id: row.form_id, title: row.title, author_name: row.author_name, status: 'under_review' as const, version: row.submission_version,
           first_disclosure_date: row.first_disclosure_date, publication_date: row.publication_date } };
     }));
   },
   async get(id) {
-    const data = await apiRequest<{ assignment_id: number; form: Form; is_chair?: boolean; review_draft?: ServerDraft | null; document_versions?: Record<number, number> }>('/expert/assignments/' + id, { cache: 'no-store' });
+    const data = await apiRequest<{ assignment_id: number; form: Form; is_chair?: boolean; review_draft?: ServerDraft | null;
+      previous_opinions?: Form['previous_opinions']; document_versions?: Record<number, number> }>('/expert/assignments/' + id, { cache: 'no-store' });
     if (data.assignment_id !== id) throw Error('Получено другое назначение. Обновите список.');
     const form = adaptForm(data.form);
+    form.previous_opinions = data.previous_opinions;
     return { id, form, isChair: data.is_chair, serverDraft: data.review_draft, documentVersions: data.document_versions, documents: formDocuments(form) };
   },
   async preview(id, fileId) {

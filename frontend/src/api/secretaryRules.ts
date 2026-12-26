@@ -91,7 +91,7 @@ export function suggest(f: Form, minimum: number) {
   return { members, chair };
 }
 
-export function teamError(f: Form, team: Omit<Team, 'at'>) {
+export function teamError(f: Form, team: Omit<Team, 'at'>, repeat = false) {
   const { members, chair, minimum, quorum } = team;
   if (!Number.isInteger(minimum) || !Number.isInteger(quorum) || quorum < 1 || minimum < quorum)
     return 'Кворум должен быть от 1 до минимального состава';
@@ -106,7 +106,7 @@ export function teamError(f: Form, team: Omit<Team, 'at'>) {
   if (!members.includes(chair) || !experts.find(x => x.id === chair)?.chair) return 'Выберите председателя из состава комиссии';
   const previous = last(f.office?.teams);
   if (previous && members.length < previous.members.length) return 'Выберите замену выбывающему эксперту';
-  if (previous && previous.chair === chair && members.length === previous.members.length &&
+  if (!repeat && previous && previous.chair === chair && members.length === previous.members.length &&
       members.every(id => previous.members.includes(id))) return 'Состав не изменился';
   return '';
 }
@@ -127,6 +127,16 @@ export function disputed(f: Form) {
   const edition = last(f.office?.editions);
   return f.status === 'awaiting_approvement' && !!edition &&
     edition.version === f.office?.registration?.version && !!edition.marks?.some(m => !m.agree);
+}
+
+export function previousOpinions(f: Form, expert?: number): Form['previous_opinions'] {
+  return (f.office?.opinions ?? [])
+    .filter(row => row.version < (f.version ?? 0) && (expert === undefined || row.expert === expert))
+    .reverse().map(row => ({
+      submission_version: row.version, version: row.round, recorded_at: row.signed,
+      opinion: { author: expertName(row.expert), reason: row.text, decision: row.decision,
+        missing: '', wording: row.wording ?? {} },
+    }));
 }
 
 export function opinions(f: Form) {

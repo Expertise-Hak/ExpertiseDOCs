@@ -140,6 +140,7 @@ class FormEventOut(BaseModel):
 
 
 class FormResponse(BaseModel):
+    external_review: list[dict] = Field(default_factory=list)
     original_id: int | None = None
     changes: str = ""
     conclusion: dict | None = None
@@ -181,8 +182,15 @@ class FormResponse(BaseModel):
 
 
 class ReturnRequest(BaseModel):
+    event_id: int = Field(gt=0, strict=True)
+    share_documents: StrictBool = False
     reason: str = Field(min_length=3, max_length=4000)
     reason_id: int | None = None
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def trim_reason(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
 
 class AssignExperts(BaseModel):
@@ -214,6 +222,7 @@ class ReviewSave(BaseModel):
 
 
 class ConclusionCreate(BaseModel):
+    event_id: int | None = Field(default=None, gt=0, strict=True)
     content: str = Field(min_length=1, max_length=20000)
 
     @field_validator("content")
@@ -292,6 +301,11 @@ class FieldOption(BaseModel):
 
 
 class SecretaryCard(FormResponse):
+    replacements: list[dict] = Field(default_factory=list)
+    conclusion_proposal: dict | None = None
+    repeat_group: dict | None = None
+    previous_opinions: list[dict] = Field(default_factory=list)
+    review_documents: list[dict] = Field(default_factory=list)
     edition: dict | None = None
     opinions: list[dict] = Field(default_factory=list)
     conclusion_drafts: list[dict] = Field(default_factory=list)
@@ -305,6 +319,13 @@ class SecretaryCard(FormResponse):
     version: int
     certificate: AuthorCertificateResponse | None
     inspections: list[dict]
+
+
+class ChangeMember(BaseModel):
+    event_id: StrictInt = Field(gt=0)
+    outgoing: StrictInt | None = Field(default=None, gt=0)
+    incoming: StrictInt = Field(gt=0)
+    reason: str = Field(min_length=3, max_length=1000)
 
 
 class ChairChange(BaseModel):

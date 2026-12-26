@@ -4,6 +4,9 @@ import { apiRequest } from '../api/client';
 import { DashboardPage } from './DashboardPage';
 import { UserRoster } from './UserRoster';
 import { AdminFields } from './AdminFields';
+import { AdminExperts } from './AdminExperts';
+import { AdminAudit } from './AdminAudit';
+import { AdminDirectories } from './AdminDirectories';
 
 interface Profile {
   id: number;
@@ -14,7 +17,7 @@ interface Profile {
 }
 
 export function ChairAuthority() {
-  const [section, setSection] = useState<'users' | 'experts' | 'fields' | 'chairs'>('users');
+  const [section, setSection] = useState<'users' | 'experts' | 'fields' | 'chairs' | 'roster' | 'directory' | 'audit'>('users');
   const [people, setPeople] = useState<Profile[]>([]);
   const [search, setSearch] = useState('');
   const [busy, setBusy] = useState(true);
@@ -50,12 +53,18 @@ export function ChairAuthority() {
   return <>
     <DashboardPage items={[
       { label: 'Пользователи', active: section === 'users', action: () => setSection('users') },
+      { label: 'Реестр экспертов', active: section === 'roster', action: () => setSection('roster') },
       { label: 'Эксперты по направлениям', active: section === 'experts', action: () => setSection('experts') },
       { label: 'Направления', active: section === 'fields', action: () => setSection('fields') },
       { label: 'Председатели', active: section === 'chairs', action: () => { setSection('chairs'); void refresh(); } },
+      { label: 'Справочники и маршруты', active: section === 'directory', action: () => setSection('directory') },
+      { label: 'Журнал аудита', active: section === 'audit', action: () => setSection('audit') },
     ]} />
     <main className="requests-page secretary admin administration">
       <div hidden={section !== 'users'}><UserRoster /></div>
+      {section === 'roster' && <AdminExperts />}
+      {section === 'directory' && <AdminDirectories />}
+      {section === 'audit' && <AdminAudit />}
       <div hidden={section !== 'fields' && section !== 'experts'}>
         <AdminFields experts={section === 'experts'} navigate={setSection} />
       </div>

@@ -32,7 +32,7 @@ export async function testRolesReal() {
   const png = await new Promise(resolve => document.createElement('canvas').toBlob(resolve, 'image/png'));
   const documentName = 'Приложение с кириллицей.png';
   const attachment = {id:24, name:documentName, size:png.size, type:'research', checksum:'fixture'};
-  const form = { id: 8, type: 'theses', status: 'submitted', title: 'Пробный материал', coauthors: [], files: [attachment],
+  const form = { id: 8, event_id: 17, type: 'theses', status: 'submitted', title: 'Пробный материал', coauthors: [], files: [attachment],
     language: 'ru', print_sheets: '2', author_name: 'Тестовый Автор', field_name: 'Физика' };
   const opinions = [1, 2].map(id => ({assignment_id:id, version:1, recorded_at:'2026-01-01',
     opinion:{author:`Эксперт ${id}`,decision:'А',reason:'Замечание',wording:{А:'Критерий'}},
@@ -75,6 +75,8 @@ export async function testRolesReal() {
       if (path === '/secretary/forms/9/review-documents/review-2')
         return new Response('%PDF-test', {headers:{'Content-Type':'application/pdf'}});
       if (path.endsWith('/return') && JSON.parse(init.body).reason === 'Исправьте материал') {
+        if (JSON.parse(init.body).event_id !== 17 || JSON.parse(init.body).share_documents !== false)
+          throw Error('Return must target the displayed revision without disclosing internal documents');
         returned = true;
         return Response.json({...form,status:'rejected'});
       }
