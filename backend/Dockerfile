@@ -14,8 +14,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY ./app ./app
 COPY ./migrations ./migrations
 COPY migrate.py entrypoint.sh create_admin.py ./
-# Keep the boot script runnable even when the build context comes from Windows.
-RUN sed -i 's/\r$//' ./entrypoint.sh && mkdir -p /app/storage \
+# Normalize the script and make the app readable by the runtime user even with a restrictive build-context umask.
+RUN sed -i 's/\r$//' ./entrypoint.sh \
+    && chmod -R a+rX ./app ./migrations \
+    && chmod 0644 ./entrypoint.sh ./migrate.py ./create_admin.py \
+    && mkdir -p /app/storage \
     && chown 10001:10001 /app/storage
 VOLUME ["/app/storage"]
 USER 10001:10001
