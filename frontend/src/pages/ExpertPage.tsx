@@ -1,4 +1,5 @@
 import { apiRequest } from '../api/client';
+import { PreviousOpinions } from './PreviousOpinions';
 import { EditionPanel, type InboxItem } from './EditionPanel';
 import { ChairPanel } from './ChairPanel';
 import { ServerReview } from './ServerReview';
@@ -234,6 +235,7 @@ export function ExpertPage() {
           <div className="sec-tabs"><Status f={selected.form} />{selected.notice}</div>
           {selected.commission && <a className="back-button" href="#chair-title">К проверке председателя КВЭК</a>}
           <RecordInfo f={selected.form} />
+          <PreviousOpinions rows={selected.form.previous_opinions} />
           <DocumentPreview item={selected} documentVersions={documentVersions}
             onSaved={(id, version) => setDocumentVersions(current => ({ ...current, [id]: version }))} />
           {!USE_MOCK && selected.form.status === 'under_review' &&
@@ -256,7 +258,8 @@ export function ExpertPage() {
           {!busy && !error && !rows.length && !editions.length && <p className="empty-state">Нет действующих назначений</p>}
           {rows.map(item => <button key={item.id} className="request-row" onClick={() => load(item.id)}>
             <span className="request-row-main">
-              <span className="request-id">№{item.form.id} · {item.form.author_name}</span>
+              <span className="request-id">№{item.form.id} · {item.form.author_name}
+                {!!item.form.previous_opinions?.length && ' · Повторная экспертиза · подача ' + item.form.version}</span>
               <span className="request-title">{item.form.title || 'Без названия'}</span>
               <Deadline f={item.form} />
               {item.isChair && <span className="role-badge role-chair">Председатель КВЭК</span>}

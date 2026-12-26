@@ -248,6 +248,13 @@ export function RequestsPage({ onCreate, onEdit, detail, onSelect }: Props) {
           </div>
         )}
 
+        {returns.length > 1 && <details className="request-card">
+          <summary>История возвратов · {returns.length}</summary>
+          {returns.map((item, index) => <p key={index}>
+            <strong>{new Date(item.created_at).toLocaleString('ru')}</strong> · {item.reason}
+          </p>)}
+        </details>}
+
         {returns.some(item => item.documents?.length || item.legacy_reviews_without_pdf) && <section className="request-card">
           <h2>PDF с замечаниями экспертов</h2>
           {returns.filter(item => item.documents?.length || item.legacy_reviews_without_pdf).map(item => <details key={item.created_at}

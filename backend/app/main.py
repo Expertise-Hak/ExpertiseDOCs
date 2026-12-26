@@ -1062,7 +1062,7 @@ def serialize_form(db: Session, form: Form, include_history: bool = True, *, aut
                 "from_status": item.from_status,
                 "to_status": item.to_status,
                 "comment": item.comment,
-                "actor_id": item.actor_id,
+                "actor_id": item.actor_id if item.actor_id == form.author_id else None,
                 "created_at": item.created_at,
             }
             for item in db.query(FormEvent).filter(FormEvent.form_id == form.id).order_by(FormEvent.created_at.asc(), FormEvent.id.asc()).all()
@@ -1080,7 +1080,9 @@ def serialize_form(db: Session, form: Form, include_history: bool = True, *, aut
         "original_id": original_id,
         "changes": details.changes if details else "",
         "revision": max((event["id"] for event in history), default=None),
-        "version": sum(event["action"] in ("submitted", "resubmitted") for event in history),
+        "version": (sum(event["action"] in ("submitted", "resubmitted") for event in history)
+                    if include_history else db.query(FormEvent.id).filter(
+                        FormEvent.form_id == form.id, FormEvent.action.in_(("submitted", "resubmitted"))).count()),
         "id": form.id,
         "author_id": form.author_id,
         "author_name": form.author.full_name if form.author else "",
@@ -1469,7 +1471,7 @@ def my_form_history(form_id: int, db: Session = Depends(get_db), user: User = De
             "from_status": item.from_status,
             "to_status": item.to_status,
             "comment": item.comment,
-            "actor_id": item.actor_id,
+            "actor_id": item.actor_id if item.actor_id == user.id else None,
             "created_at": item.created_at,
         }
         for item in rows
@@ -1694,7 +1696,7 @@ def my_form_returns(form_id: int, db: Session = Depends(get_db), user: User = De
     documents = {}
     for item in review_documents.published_documents(db, form.id):
         documents.setdefault(item["return_id"], []).append({
-            "id": item["object_id"], "filename": item["filename"], "expert": item["expert"],
+            "id": item["object_id"], "filename": item["filename"], "expert": None,
         })
     return [{"reason": item.reason, "reason_id": item.reason_id, "created_at": item.created_at,
              "documents": documents.get(item.id, []), "legacy_reviews_without_pdf": item.legacy_reviews_without_pdf}
@@ -2002,14 +2004,20 @@ def secretary_form_detail(form_id: int, db: Session = Depends(get_db), user: Use
     opinions = db.execute(text("""
         SELECT o.version, o.recorded_at, o.opinion FROM opinion_records o
         JOIN form_assignments a ON a.id=o.assignment_id AND a.status='completed'
-        WHERE o.form_id = :fid AND o.confirmed ORDER BY o.recorded_at, o.assignment_id
-    """), {"fid": form.id}).mappings()
+        WHERE o.form_id = :fid AND o.confirmed AND a.submission_version=:version
+        ORDER BY o.recorded_at, o.assignment_id
+    """), {"fid": form.id, "version": submission_version(db, form.id)}).mappings()
     drafts = db.query(FinalConclusion).filter_by(form_id=form.id, status=ConclusionStatus.DRAFT.value
         ).order_by(FinalConclusion.version.desc()).all()
     route = confirmed_route(db, form)
     selection = commission_selection(db, form)
     confirmed = selection and form.status == FormStatus.ACCEPTED and route == selection["route"]
     return dict(serialize_form(db, form, author_details=True), version=len(submissions),
+                repeat_group=repeat_group(db, form, selection),
+                previous_opinions=conclusions.previous_opinions(db, form.id),
+                review_documents=[dict(id=str(row.object_id), filename=row.filename, expert=row.expert)
+                                  for row in review_documents.confirmed_documents(db, form.id)]
+                                  if form.status == FormStatus.AWAITING_APPROVEMENT else [],
                 edition=conclusions.current_edition(db, form.id),
                 opinions=[dict(row) for row in opinions],
                 conclusion_drafts=[dict(version=d.version, content=d.content) for d in drafts],
@@ -2028,6 +2036,16 @@ def inspect_submission(db: Session, form_id: int, data: IntakeCheck | None, user
     form = db.query(Form).filter(Form.id == form_id).with_for_update(of=Form).first()
     if form is None:
         raise HTTPException(404, "Заявка не найдена")
+    if accept and form.status in (FormStatus.SUBMITTED, FormStatus.VALUES_CHECK):
+        repeat = repeat_group(db, form, commission_selection(db, form))
+        if repeat:
+            if repeat["issue"]:
+                raise HTTPException(409, repeat["issue"] + ". Обратитесь к администратору.")
+            return start_review(form_id, StartReview(
+                field_id=form.field_id, event_id=latest_event_id(db, form_id),
+                expert_ids=[m["id"] for m in repeat["members"]],
+                chair_id=repeat["chair_id"], inspection=data,
+            ), db, user)
     apply_inspection(db, form, data, user, accept)
     db.commit()
     return secretary_form_detail(form_id, db, user)
@@ -2087,6 +2105,10 @@ def return_form(form_id: int, data: ReturnRequest, request: Request, db: Session
         raise HTTPException(409, "Текущий статус не допускает возврат")
     if form.status == FormStatus.AWAITING_APPROVEMENT and conclusions.current_edition(db, form.id):
         raise HTTPException(409, "Заключение уже зарегистрировано")
+    if latest_event_id(db, form_id) != data.event_id:
+        raise HTTPException(409, "Подача изменилась. Обновите заявку и проверьте замечания.")
+    if data.share_documents and form.status != FormStatus.AWAITING_APPROVEMENT:
+        raise HTTPException(409, "Передача замечаний доступна только после экспертизы")
     if data.reason_id is not None:
         selected_reason = (db.query(ReturnReason).filter(ReturnReason.id == data.reason_id, ReturnReason.is_active.is_(True)).first())
         if selected_reason is None:
@@ -2096,8 +2118,13 @@ def return_form(form_id: int, data: ReturnRequest, request: Request, db: Session
     db.add(returned)
     db.flush()
     if old_status == FormStatus.AWAITING_APPROVEMENT:
-        returned.legacy_reviews_without_pdf = review_documents.publish_documents(db, form.id, returned.id)
-        db.query(FormAssignment).filter_by(form_id=form.id, status=AssignmentStatus.COMPLETED).update(
+        version = submission_version(db, form_id)
+        assignments = db.query(FormAssignment).filter_by(form_id=form.id, submission_version=version)
+        if not assignments.first() or assignments.filter(FormAssignment.status != AssignmentStatus.COMPLETED).first():
+            raise HTTPException(409, "Текущая экспертиза не завершена")
+        if data.share_documents:
+            returned.legacy_reviews_without_pdf = review_documents.publish_documents(db, form.id, returned.id)
+        assignments.update(
             {FormAssignment.status: AssignmentStatus.REPLACED})
         db.query(FinalConclusion).filter_by(form_id=form.id, status=ConclusionStatus.DRAFT.value).update(
             {FinalConclusion.status: ConclusionStatus.REJECTED.value, FinalConclusion.rejection_reason: data.reason})
@@ -2142,13 +2169,51 @@ def conflicted(item: Expert, author_id: int, names: set[str]):
     )
 
 
+def submission_version(db: Session, form_id: int) -> int:
+    return db.execute(text("SELECT coalesce(max(version),0) FROM form_submissions WHERE form_id=:fid"),
+                      {"fid": form_id}).scalar_one()
+
+
+def repeat_group(db: Session, form: Form, selection: dict | None):
+    """The last reviewed submission survives any number of further intake returns."""
+    if form.status not in (FormStatus.SUBMITTED, FormStatus.VALUES_CHECK, FormStatus.ACCEPTED):
+        return None
+    members = db.execute(text("""
+        SELECT a.expert_id AS id, u.full_name AS name, e.user_id=h.user_id AS chair,
+               a.submission_version, c.route
+        FROM form_assignments a JOIN experts e ON e.id=a.expert_id
+        LEFT JOIN users u ON u.id=e.user_id
+        LEFT JOIN form_commissions c ON c.form_id=a.form_id AND c.submission_version=a.submission_version
+        LEFT JOIN chair_authority_events h ON h.id=c.chair_authority_id
+        WHERE a.form_id=:fid AND a.status='replaced' AND a.submission_version IS NOT DISTINCT FROM (
+            SELECT max(submission_version) FROM form_assignments WHERE form_id=:fid AND status='replaced')
+        ORDER BY a.id
+    """), dict(fid=form.id)).mappings().all()
+    if not members:
+        return None
+    candidates = {c["id"]: c for c in selection["candidates"]} if selection else {}
+    chair = next((m.id for m in members if m.chair), None)
+    unavailable = [m.name or str(m.id) for m in members if m.id not in candidates]
+    issue = None
+    if not selection or members[0].route != selection["route"]:
+        issue = "Проверьте направление и маршрут предыдущей комиссии"
+    elif unavailable:
+        issue = "Нет доступа, специализации или доступности у участников: " + ", ".join(unavailable)
+    elif not candidates.get(chair, {}).get("chair"):
+        issue = "У председателя нет действующих полномочий"
+    elif len(members) < selection["minimum"]:
+        issue = "Прежний состав меньше действующего минимума"
+    return dict(submission_version=members[0].submission_version, chair_id=chair, issue=issue,
+                members=[dict(id=m.id, name=m.name, chair=bool(m.chair)) for m in members])
+
+
 def assigned_group(db: Session, form_id: int):
     rows = db.execute(text("""
         SELECT e.id, u.full_name AS name, e.user_id = a.user_id AS chair,
                m.status = 'completed' AS completed
         FROM form_commissions c
         JOIN chair_authority_events a ON a.id = c.chair_authority_id
-        JOIN form_assignments m ON m.form_id = c.form_id
+        JOIN form_assignments m ON m.form_id = c.form_id AND m.submission_version=c.submission_version
         JOIN experts e ON e.id = m.expert_id
         JOIN users u ON u.id = e.user_id
         WHERE c.form_id = :fid AND m.status IN ('active', 'completed')
@@ -2234,6 +2299,13 @@ def assign_experts(form_id: int, data: AssignExperts, db: Session = Depends(get_
         raise HTTPException(409, "Изменение состава требует отдельного решения")
     if form.status != FormStatus.ACCEPTED:
         raise HTTPException(409, "Экспертизу можно начать только после приёма заявки")
+    previous = repeat_group(db, form, commission_selection(db, form))
+    if previous:
+        if previous["issue"]:
+            raise HTTPException(409, previous["issue"])
+        if (previous["chair_id"] != data.chair_id or
+                {m["id"] for m in previous["members"]} != set(expert_ids)):
+            raise HTTPException(409, "Повторную экспертизу проводит ранее назначенная комиссия")
     field = db.query(Field).filter_by(id=form.field_id, is_active=True).with_for_update(read=True).first()
     if not field or confirmed_route(db, form) != ROUTE_EVENTS[route_event(field)]:
         raise HTTPException(409, "Сначала подтвердите актуальное направление и маршрут")
@@ -2272,8 +2344,10 @@ def assign_experts(form_id: int, data: AssignExperts, db: Session = Depends(get_
         VALUES (:fid, :grant_id, :actor, :route, :minimum, :quorum,
                 coalesce((SELECT max(version) FROM form_submissions WHERE form_id=:fid), 0))
     """), dict(fid=form_id, grant_id=authority_id, actor=user.id, route=route, minimum=minimum, quorum=quorum))
+    version = submission_version(db, form_id)
     for expert in experts:
-        db.add(FormAssignment(form_id=form_id, expert_id=expert.id, assigned_by=user.id))
+        db.add(FormAssignment(form_id=form_id, expert_id=expert.id, assigned_by=user.id,
+                              submission_version=version))
     old_status = form.status
     form.status = FormStatus.UNDER_REVIEW
     form.updated_at = datetime.now(timezone.utc)
@@ -2304,8 +2378,10 @@ def expert_assignment_detail(assignment_id: int, db: Session = Depends(get_db), 
         """), {"aid": assignment.id, "uid": user.id}).scalar() or {}
         draft = dict(decision=previous.get("decision", ""), missing=previous.get("missing", ""),
                      option_ids=sorted(item.option_id for item in review.options),
-                     reason=review.reason, updated_at=review.updated_at)
+                     reason=review.reason, updated_at=review.updated_at.astimezone(timezone.utc))
     return {"assignment_id": assignment.id, "form": serialize_form(db, form), "review_draft": draft,
+            "previous_opinions": conclusions.previous_opinions(db, form.id, user.id),
+            "submission_version": assignment.submission_version,
             "document_versions": review_documents.latest_versions(db, assignment.id)}
 
 @app.put('/expert/assignments/{assignment_id}/review', tags=['Expert'], summary='Сохранить или отправить экспертное мнение')
@@ -2316,7 +2392,8 @@ def save_review(assignment_id: int, data: ReviewSave, db: Session = Depends(get_
     if form is None or form.status != FormStatus.UNDER_REVIEW:
         raise HTTPException(409, "Заявка не находится на экспертизе")
     db.refresh(assignment)
-    if assignment.status != AssignmentStatus.ACTIVE:
+    if (assignment.status != AssignmentStatus.ACTIVE
+            or assignment.submission_version != submission_version(db, form.id)):
         raise HTTPException(404, "Назначенная заявка не найдена")
     review = assignment.review
     if "expected_updated_at" in data.model_fields_set and data.expected_updated_at != (
@@ -2373,7 +2450,9 @@ def save_review(assignment_id: int, data: ReviewSave, db: Session = Depends(get_
         review.submitted_at = datetime.now(timezone.utc)
         assignment.status = AssignmentStatus.COMPLETED
         db.flush()
-        pending_assignments = db.query(FormAssignment.id).filter(FormAssignment.form_id == assignment.form_id,FormAssignment.status == AssignmentStatus.ACTIVE,).count()
+        pending_assignments = db.query(FormAssignment.id).filter_by(
+            form_id=form.id, submission_version=assignment.submission_version, status=AssignmentStatus.ACTIVE
+        ).count()
         if pending_assignments == 0:
             form.status = FormStatus.AWAITING_APPROVEMENT
             form.updated_at = datetime.now(timezone.utc)
@@ -2397,8 +2476,14 @@ def create_conclusion(form_id: int, data: ConclusionCreate, db: Session = Depend
         raise HTTPException(409, "Нельзя менять зарегистрированное заключение")
     if form.status != FormStatus.AWAITING_APPROVEMENT:
         raise HTTPException(409, "Черновик ЭЗ доступен после завершения экспертизы")
+    # Older clients did not send a revision. Their text cannot be trusted after a new review.
+    if data.event_id is not None or db.query(FormAssignment.id).filter_by(
+            form_id=form.id, status=AssignmentStatus.REPLACED).first():
+        if data.event_id != latest_event_id(db, form.id):
+            raise HTTPException(409, "Состав материалов изменился. Обновите заявку и проверьте мнения.")
     assignments = db.query(FormAssignment).options(joinedload(FormAssignment.review)).filter(
         FormAssignment.form_id == form_id,
+        FormAssignment.submission_version == submission_version(db, form_id),
         FormAssignment.status.in_((AssignmentStatus.ACTIVE, AssignmentStatus.COMPLETED)),
     ).all()
     if not assignments or any(

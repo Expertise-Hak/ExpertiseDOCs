@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from html import escape
 from io import BytesIO
+from os import environ
 from pathlib import Path
 
 from docx import Document
@@ -59,6 +60,7 @@ def _find_cyrillic_font() -> str | None:
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        str(Path(environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arial.ttf"),
     )
     return next((candidate for candidate in candidates if Path(candidate).is_file()), None)
 

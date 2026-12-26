@@ -40,9 +40,11 @@ export const expertReal: ExpertApi = {
     })));
   },
   async get(id) {
-    const data = await apiRequest<{ assignment_id: number; form: Form; review_draft?: ServerDraft | null; document_versions?: Record<number, number> }>('/expert/assignments/' + id, { cache: 'no-store' });
+    const data = await apiRequest<{ assignment_id: number; form: Form; review_draft?: ServerDraft | null;
+      previous_opinions?: Form['previous_opinions']; document_versions?: Record<number, number> }>('/expert/assignments/' + id, { cache: 'no-store' });
     if (data.assignment_id !== id) throw Error('Получено другое назначение. Обновите список.');
     const form = adaptForm(data.form);
+    form.previous_opinions = data.previous_opinions;
     return { id, form, serverDraft: data.review_draft, documentVersions: data.document_versions, documents: formDocuments(form) };
   },
   async preview(id, fileId) {

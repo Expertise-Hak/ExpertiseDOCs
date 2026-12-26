@@ -224,7 +224,11 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
     assert client.post(office_path + "/inspection", json={**inspection, "marks": {"word": "false"}}, headers=office).status_code == 422
     assert client.post(office_path + "/accept", json=inspection, headers=office).status_code == 409
     reason = "Нужно уточнить место публикации"
-    assert checked(client.post(office_path + "/return", json={"reason": reason}, headers=office))["status"] == "rejected"
+    initial = {"event_id": saved["event_id"], "reason": reason}
+    for bad in ("", "    ", " а "):
+        assert client.post(office_path + "/return", json=dict(initial, reason=bad), headers=office).status_code == 422
+    assert checked(client.post(office_path + "/return", json=initial, headers=office))["status"] == "rejected"
+    assert client.post(office_path + "/return", json=initial, headers=office).status_code == 409
     assert checked(client.get(path + "/returns", headers=author))[0]["reason"] == reason
     assert client.get(office_path + "/returns", headers=office).status_code == 404
     assert client.get(file_url, headers=office).status_code == 403
@@ -256,6 +260,9 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
     assert client.post(office_path + "/accept", json=inspection, headers=office).status_code == 409
     current = checked(client.get(office_path, headers=office))
     assert current["version"] == 2
+    assert client.post(office_path + "/return", json=initial, headers=office).status_code == 409
+    assert checked(client.get("/secretary/forms", headers=office))[0]["version"] == 2
+    assert client.patch(path, json={"title": "Изменение после подачи"}, headers=author).status_code == 409
     inspection["submission_id"] = current["submission_id"]
     assert client.post(office_path + "/accept", json=inspection, headers=office).status_code == 409
     inspection["certificate_id"] = cert["id"]
@@ -477,28 +484,77 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
     assert [d["version"] for d in checked(client.get(office_path, headers=office))["conclusion_drafts"]] == [2, 1]
     with connection.begin_nested() as return_scenario:
         assert all(not item["documents"] for item in checked(client.get(path + "/returns", headers=author)))
-        assert checked(client.post(office_path + "/return", json={"reason": "Замечания комиссии"},
+        review_card = checked(client.get(office_path, headers=office))
+        event = review_card["event_id"]
+        assert len(review_card["review_documents"]) == 3
+        preview = office_path + "/review-documents/" + review_card["review_documents"][0]["id"]
+        assert client.get(preview, headers=office).content in (revisions[-2], original_pdf)
+        assert client.get(preview, headers=author).status_code == 403
+        assert client.get(preview, headers=unassigned).status_code == 403
+        assert checked(client.post(office_path + "/return", json={"reason": "Замечания комиссии",
+                                   "event_id": event, "share_documents": True},
                                    headers=office))["status"] == "rejected"
         returned = checked(client.get(path + "/returns", headers=author))[0]["documents"]
-        assert {file["expert"] for file in returned} == {"Тестовый эксперт", "Второй эксперт", "Третий эксперт"}
+        assert client.get(preview, headers=office).status_code == 404
+        assert len(returned) == 3 and all(file["expert"] is None for file in returned)
+        assert "Тестовый эксперт" not in client.get(path + "/returns", headers=author).text
+        received = []
         for file in returned:
             url = path + "/returned-documents/" + file["id"]
             assert client.get(url, headers=other).status_code == 404
             assert client.get(url, headers=reviewer).status_code == 403
             saved_pdf = client.get(url, headers=author)
             assert saved_pdf.status_code == 200 and saved_pdf.headers["cache-control"] == "no-store"
-            assert saved_pdf.content == (revisions[-2] if file["expert"] == "Тестовый эксперт" else original_pdf)
+            received.append(saved_pdf.content)
+        assert sorted(received) == sorted([revisions[-2], original_pdf, original_pdf])
         count = db.scalar(text("SELECT count(*) FROM form_assignments WHERE form_id=:form AND status='replaced'"),
                           {"form": draft["id"]})
         assert count == len(members)
+        current_author = checked(client.get(path, headers=author))
+        assert not any(e["actor_id"] == expert_user for e in current_author["history"])
+        replacement = checked(client.post(job_path, headers=author, files={"file": ("revision.docx", material)},
+            data={"request_id": str(uuid4()), "revision": current_author["revision"],
+                  "replace_file_id": upload["id"]}), 202)
+        assert checked(client.get(path, headers=author))["files"][0]["id"] == upload["id"]
+        with Session(bind=connection, join_transaction_mode="create_savepoint") as worker:
+            material_uploads.process(worker, material_uploads.job_by_id(worker, UUID(replacement["id"])))
+        revised = checked(client.get(job_path + "/" + replacement["id"], headers=author))["file"]
+        assert revised["id"] != upload["id"]
+        reopened = checked(client.get(path, headers=author))
+        assert reopened["files"][0]["id"] == revised["id"]
+        assert reopened["versions"][-1]["files"][0]["id"] == upload["id"]
+        assert client.get(file_url, headers=author).content == material
+        assert client.post(path + "/submit", json={}, headers=author).status_code == 422
+        corrected = checked(client.post(path + "/certificate", json=dict(title=title, material_type="article",
+                            print_sheets=1), headers=author), 201)
+        cert_path = f"{path}/certificate/{corrected['id']}"
+        checked(client.post(cert_path + "/sign", json={}, headers=author))
+        pdf = client.get(f"/files/{corrected['pdf_file_id']}", headers=author).content
+        checked(client.post(cert_path + "/scan", files={"file": ("new.pdf", pdf)}, headers=author))
         checked(client.post(path + "/submit", json={}, headers=author))
         current = checked(client.get(office_path, headers=office))
+        assert current["files"][0]["id"] == revised["id"]
+        assert client.get(file_url, headers=office).status_code == 403
         assert current["version"] == 3 and not current["opinions"]
-        accepted_again = checked(client.post(office_path + "/accept", headers=office,
-                                             json=dict(inspection, submission_id=current["submission_id"])))
-        routed_again = checked(client.post(routing, headers=office,
-                                           json=dict(field_id=field.id, event_id=accepted_again["event_id"])))
-        checked(client.post(assign, headers=office, json=dict(team, event_id=routed_again["event_id"])))
+        assert current["repeat_group"]["chair_id"] == team["chair_id"]
+        assert len(current["previous_opinions"]) == 3
+        assert client.post(office_path + "/return", json={"reason": reason, "event_id": event},
+                           headers=office).status_code == 409
+        intake = dict(inspection, submission_id=current["submission_id"], certificate_id=corrected["id"])
+        changed = dict(team, field_id=field.id, event_id=current["event_id"], inspection=intake,
+                       chair_id=next(member for member in members if member != expert.id))
+        assert client.post(office_path + "/start", headers=office, json=changed).status_code == 409
+        with connection.begin_nested() as denied:
+            grant = db.scalar(text("SELECT max(id) FROM chair_authority_events WHERE user_id=:uid"),
+                              {"uid": expert_user})
+            checked(client.put(f"/admin/chairs/{expert_user}", headers=admin, json=dict(enabled=False, revision=grant)))
+            assert checked(client.get(office_path, headers=office))["repeat_group"]["issue"]
+            assert client.post(office_path + "/accept", headers=office, json=intake).status_code == 409
+            assert checked(client.get(path, headers=author))["status"] == "submitted"
+            denied.rollback()
+        accepted_again = checked(client.post(office_path + "/accept", headers=office, json=intake))
+        assert accepted_again["status"] == "under_review"
+        assert client.post(office_path + "/accept", headers=office, json=intake).status_code == 409
         group = checked(client.get(office_path, headers=office))["assigned_group"]
         assert len(group) == len(members)
         assert {item["id"] for item in group} == set(members)
@@ -506,6 +562,59 @@ def test_review_lifecycle_with_documents_and_access_errors(client, db, account, 
         assert len(fresh) == 1 and fresh[0]["assignment_id"] != rows[0]["assignment_id"]
         assert checked(client.get(f"/expert/assignments/{fresh[0]['assignment_id']}", headers=reviewer))["document_versions"] == {}
         assert len(checked(client.get(path + "/returns", headers=author))[0]["documents"]) == 3
+        for cycle in (3, 4):
+            if cycle == 4:
+                again = checked(client.get(office_path, headers=office))
+                assert checked(client.post(office_path + "/return", headers=office, json={
+                    "reason": "Уточнить рекомендации", "event_id": again["event_id"]
+                }))["status"] == "rejected"
+                history = checked(client.get(path + "/returns", headers=author))
+                assert len(history) == 3 and not history[0]["documents"] and len(history[1]["documents"]) == 3
+                assert checked(client.post(path + "/submit", json={}, headers=author))["id"] == draft["id"]
+                incoming = checked(client.get(office_path, headers=office))
+                assert incoming["repeat_group"]["chair_id"] == team["chair_id"]
+                checked(client.post(office_path + "/accept", headers=office,
+                                    json=dict(intake, submission_id=incoming["submission_id"])))
+            for index, headers in enumerate([reviewer, *colleagues]):
+                current = checked(client.get(office_path, headers=office))
+                assert current["version"] == cycle and current["status"] == "under_review"
+                assert len(current["opinions"]) == index
+                assert len(current["previous_opinions"]) == 3 * (cycle - 2)
+                assert {m["id"] for m in current["assigned_group"]} == set(members)
+                assert client.post(office_path + "/conclusion", headers=office,
+                                   json={"content": "Рано"}).status_code == 409
+                active = checked(client.get("/expert/assignments", headers=headers))
+                assert len(active) == 1
+                prefix = f"/expert/assignments/{active[0]['assignment_id']}"
+                card = checked(client.get(prefix, headers=headers))
+                assert card["submission_version"] == cycle and not card["document_versions"]
+                assert len(card["previous_opinions"]) == cycle - 2 and card["review_draft"] is None
+                assert card["form"]["files"][0]["id"] == revised["id"]
+                checked(client.put(prefix + f"/documents/{revised['id']}/review", headers=headers,
+                                   data={"expected_version": 0}, files={"file": ("draft.pdf", original_pdf)}))
+                checked(client.put(prefix + "/review", headers=headers, json=dict(
+                    opinion, expected_updated_at=None, submit=True, document_versions={revised["id"]: 1})))
+            result = checked(client.get(office_path, headers=office))
+            assert result["status"] == "awaiting_approvement" and len(result["opinions"]) == 3
+        assert client.post(office_path + "/conclusion", headers=office, json={
+            "content": "Из предыдущей подачи", "event_id": event
+        }).status_code == 409
+        draft_result = checked(client.post(office_path + "/conclusion", headers=office,
+                                           json={"content": "Итог", "event_id": result["event_id"]}))
+        revision = draft_result["version"]
+        edition = checked(client.post(office_path + "/registration", headers=office, json={
+            "version": revision, "number": "ЭЗ-04", "registered_on": str(date.today())
+        }))
+        assert edition["document"]["chair"] == expert_user and len(edition["document"]["members"]) == 3
+        assert len(checked(client.get("/expert/conclusions", headers=reviewer))[0]["previous_opinions"]) == 6
+        assert not checked(client.get("/expert/conclusions", headers=colleagues[0]))[0]["previous_opinions"]
+        sign = f"/expert/conclusions/{draft['id']}"
+        approve = {"version": revision, "action": "approve"}
+        assert client.post(sign, json=approve, headers=reviewer).status_code == 409
+        for headers in [reviewer, *colleagues]:
+            checked(client.post(sign, json=dict(approve, action="agree"), headers=headers))
+        checked(client.post(sign, json=approve, headers=reviewer))
+        assert checked(client.get(path, headers=author))["status"] == "approved"
         return_scenario.rollback()
     register = office_path + "/registration"
     data = {"version": 2, "number": "ЭЗ-01", "registered_on": str(date.today())}

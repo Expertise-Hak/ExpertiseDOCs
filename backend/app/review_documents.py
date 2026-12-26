@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, require_role
 from app.database import get_db, session
-from app.dependencies.permissions import get_expert_assignment, get_owned_form, secretary_visible_forms
+from app.dependencies.permissions import get_expert_assignment, get_owned_form, get_secretary_form, secretary_visible_forms
 from app.file_storage import FileStorage, get_file_storage
 from app.material_uploads import stream_material
 from app.material_pdf import material_pdf_path, validate_pdf
@@ -249,14 +249,33 @@ def save_draft(assignment_id: int, file_id: int, file: UploadFile = File(...),
     return {"version": number, "previous_version": previous}
 
 
-def publish_documents(db: Session, form_id: int, return_id: int):
-    rows = db.execute(text("""
-        SELECT v.owner_id, v.object_id
+def confirmed_documents(db: Session, form_id: int):
+    return db.execute(text("""
+        SELECT v.owner_id, v.object_id, v.filename, o.opinion->>'author' AS expert
         FROM review_document_versions v
         JOIN form_assignments a ON a.id=v.assignment_id AND a.status='completed'
         JOIN opinion_records o ON o.assignment_id=v.assignment_id AND o.version=v.opinion_version AND o.confirmed
         WHERE a.form_id=:form
+          AND a.submission_version=(SELECT max(version) FROM form_submissions WHERE form_id=:form)
+        ORDER BY a.id, v.source_file_id
     """), dict(form=form_id)).mappings().all()
+
+
+@router.get("/secretary/forms/{form_id}/review-documents/{object_id}")
+def preview_review(form_id: int, object_id: UUID, db: Session = Depends(get_db),
+                   user: User = Depends(require_role("IECC_secretary"))):
+    form = get_secretary_form(db, form_id)
+    if form.status == FormStatus.AWAITING_APPROVEMENT:
+        for row in confirmed_documents(db, form_id):
+            if row.object_id == object_id:
+                return stream_pdf(review_storage(), row)
+    raise HTTPException(404, "Документ текущей экспертизы не найден")
+
+
+def publish_documents(db: Session, form_id: int, return_id: int):
+    rows = confirmed_documents(db, form_id)
+    if not rows:
+        raise HTTPException(409, "Нет подписанных PDF. Передайте рекомендации текстом.")
     assert_available(rows, "Один из подписанных PDF недоступен. Восстановите файл в хранилище перед возвратом.")
     for row in rows:
         db.execute(text("INSERT INTO returned_review_documents(return_id, object_id) VALUES (:return_id, :object)"),
@@ -272,11 +291,10 @@ def publish_documents(db: Session, form_id: int, return_id: int):
 
 def published_documents(db: Session, form_id: int, object_id: UUID | None = None):
     return db.execute(text("""
-        SELECT r.id AS return_id, v.object_id, v.owner_id, v.filename, o.opinion->>'author' AS expert
+        SELECT r.id AS return_id, v.object_id, v.owner_id, 'Замечания к материалу.pdf' AS filename
         FROM form_returns r
         JOIN returned_review_documents d ON d.return_id=r.id
         JOIN review_document_versions v ON v.object_id=d.object_id
-        JOIN opinion_records o ON o.assignment_id=v.assignment_id AND o.version=v.opinion_version
         WHERE r.form_id=:form AND (CAST(:object AS uuid) IS NULL OR v.object_id=CAST(:object AS uuid))
         ORDER BY r.id DESC, v.assignment_id, v.source_file_id
     """), dict(form=form_id, object=object_id)).mappings().all()

@@ -67,7 +67,7 @@ export type CheckInput = Pick<Check, 'marks' | 'originals' | 'note'> & { certifi
 export type Command =
   | ({ kind: 'check' } & CheckInput)
   | { kind: 'accept'; inspection?: CheckInput }
-  | { kind: 'return'; reason: string; note: string }
+  | { kind: 'return'; reason: string; note: string; eventId?: number; shareDocuments?: boolean }
   | { kind: 'route'; fieldId: number; eventId?: number }
   | { kind: 'team'; start?: { fieldId: number; inspection?: CheckInput }; eventId?: number; members: number[]; chair: number; limits: Limits }
   | { kind: 'register'; heading?: string; number: string; date: string; text: string }

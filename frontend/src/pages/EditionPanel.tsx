@@ -1,5 +1,7 @@
 import { useRef, useState } from 'react';
 import { apiRequest } from '../api/client';
+import { PreviousOpinions } from './PreviousOpinions';
+import type { Form } from '../types';
 
 interface Mark {
   actor_id: number;
@@ -14,13 +16,14 @@ export interface Edition {
   number: string;
   registered_on: string;
   document: {
+    submission_version?: number;
     title: string; content: string; result: string; chair: number; quorum: number;
     members: { user_id: number; author: string; wording: Record<string, string>; reason: string; version: number }[];
   };
   marks: Mark[];
 }
 
-export interface InboxItem extends Edition { form_id: number; viewer: number }
+export interface InboxItem extends Edition { form_id: number; viewer: number; previous_opinions?: Form['previous_opinions'] }
 
 const labels = { agree: 'Согласен', disagree: 'Не согласен', approve: 'Утверждено' };
 
@@ -56,6 +59,8 @@ export function EditionPanel({ edition, item, refresh }: {
 
   return <section className="request-card">
     <h2>ЭЗ №{number} · версия {version}</h2>
+    {!!doc.submission_version && <p>Рассмотрена подача {doc.submission_version}</p>}
+    <PreviousOpinions rows={item?.previous_opinions} />
     <p>{doc.title} · {edition.registered_on}</p>
     <strong>{doc.result}</strong>
     <p className="opinion-text">{doc.content}</p>

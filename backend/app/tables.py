@@ -272,6 +272,7 @@ class Expert(Base):
 
 class FormAssignment(Base):
     __tablename__ = 'form_assignments'
+    submission_version = Column(Integer)
     id = Column(BigInteger, primary_key=True)
     form_id = Column(BigInteger, ForeignKey('forms.id', ondelete='RESTRICT'))
     expert_id = Column(BigInteger, ForeignKey('experts.id', ondelete='RESTRICT'), nullable=False)

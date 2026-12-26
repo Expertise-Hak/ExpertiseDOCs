@@ -4,7 +4,7 @@ import { testValidation } from './validation.browser.js';
 import { demoSignIn, logout } from '../src/api/auth';
 import { formsApi } from '../src/api/forms';
 import { secretaryApi as office } from '../src/api/secretary';
-import { opinions, disputed } from '../src/api/secretaryRules';
+import { checks, opinions, disputed } from '../src/api/secretaryRules';
 import { expertApi as api } from '../src/api/expert';
 import { expertReal } from '../src/api/expert.real';
 import { clauses, opinionText, reviewErrors } from '../src/api/expertRules';
@@ -42,7 +42,11 @@ function legacyWord() {
   return new Blob([bytes]);
 }
 
-export async function testExpert() {
+export async function testRepeat() {
+  return testExpert(true);
+}
+
+export async function testExpert(repeat = false) {
   const prior = await testSecretary();
   let total = 0;
   function check(condition, name) {
@@ -137,6 +141,37 @@ export async function testExpert() {
   await secretary();
   f = await office.get(id);
   check(opinions(f).ready && opinions(f).rows.length === 4,'secretary can register');
+  if (repeat) {
+    const team = f.office.teams.at(-1);
+    for (const version of [3, 4]) {
+      await deny(()=>act({kind:'return',reason:'   ',note:''}), /причину/);
+      await act({kind:'return',reason:'Уточните материал',note:''});
+      await expert(11);
+      await deny(()=>api.get(id),403);
+      await login('author');
+      const current = await formsApi.getForm(id);
+      check(current.status==='rejected' && !current.office && !current.previous_opinions, 'private review');
+      const sent = await formsApi.submitForm(id,current.revision,true);
+      check(sent.id===id && sent.version===version, 'same application');
+      await secretary();
+      f = await office.get(id);
+      check(f.repeat_group?.chair_id===team.chair && !f.repeat_group.issue,'chair preserved');
+      await act({kind:'accept',inspection:{marks:Object.fromEntries(checks(f).map(([k])=>[k,true])),
+        originals:false,note:'Исправления проверены'}});
+      check(f.status==='under_review' && !opinions(f).rows.length,'old reviews excluded');
+      check(f.previous_opinions.length===(version-2)*4,'previous cycle history');
+      for (const member of team.members) {
+        await expert(member);
+        card = await api.get(id);
+        check(!card.signed && !card.draft && card.form.previous_opinions.length,'fresh task');
+        await run(sign);
+      }
+      await secretary();
+      f = await office.get(id);
+      check(f.status==='collected' && opinions(f).ready,'new results received');
+    }
+    return {total};
+  }
   await act(register);
   check(f.office.registration.signatures.length===0,'individual signatures separate');
   await login('author');
