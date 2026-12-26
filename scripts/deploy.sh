@@ -67,6 +67,10 @@ https_probe() {
 }
 
 compose config --quiet
+services=$(compose config --services)
+if ! grep -Fxq gotenberg <<< "$services"; then
+  fail "В доверенном Compose нет Gotenberg. Обновите Compose staging из проверенной ревизии dev"
+fi
 db_container=$(compose ps -q db)
 api_container=$(compose ps -aq api)
 nginx_container=$(compose ps -q nginx)
@@ -152,6 +156,26 @@ if ! cmp -s "$work/expected" "$work/applied-after-migrate"; then
   fail "Миграционный сервис не применил весь ожидаемый набор миграций; API/frontend не обновлялись"
 fi
 compose up -d --no-deps --no-build --pull never --wait --wait-timeout 120 gotenberg api frontend
+if ! compose exec -T api python -c '
+import os, time
+from urllib.request import urlopen
+
+url = os.environ.get("GOTENBERG_URL", "").strip().rstrip("/")
+if not url:
+    raise SystemExit(1)
+for attempt in range(5):
+    try:
+        with urlopen(f"{url}/health", timeout=3) as response:
+            if response.status == 200:
+                break
+    except (OSError, ValueError):
+        pass
+    time.sleep(2)
+else:
+    raise SystemExit(1)
+'; then
+  fail "API не может подключиться к Gotenberg. Проверьте GOTENBERG_URL и сеть conversion"
+fi
 compose exec -T nginx nginx -s reload
 https_probe /
 https_probe /openapi.json

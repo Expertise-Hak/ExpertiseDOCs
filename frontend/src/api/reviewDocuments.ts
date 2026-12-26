@@ -44,3 +44,8 @@ export function downloadReturnedDocument(form: number, id: string) {
   return apiRequest<Blob>(`/forms/${form}/returned-documents/${encodeURIComponent(id)}`,
     { headers: { Accept: 'application/octet-stream' }, cache: 'no-store' });
 }
+
+export function downloadSecretaryReviewDocument(formId: number, objectId: string) {
+  return apiRequest<Blob>(`/secretary/forms/${formId}/review-documents/${encodeURIComponent(objectId)}`,
+    { headers: { Accept: 'application/octet-stream' }, cache: 'no-store' });
+}
