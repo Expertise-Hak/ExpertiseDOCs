@@ -1,0 +1,52 @@
+.user-roster, .workspace-section { min-width: 0; }
+.account-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; margin-top: 16px; }
+.account-controls .form-row { margin: 0; }
+.account-controls > button { font-size: var(--font-small); }
+.admin [hidden] { display: none !important; }
+.workspace-eyebrow { color: var(--text-muted); font-size: var(--font-small); margin-bottom: 8px; }
+.workspace-description { color: var(--text-muted); max-width: 52rem; margin-top: 12px; }
+.workspace-section-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.workspace-count { color: var(--text-muted); }
+.directory-create { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding: 20px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.directory-create .form-row { flex: 1 1 280px; margin: 0; }
+@media (max-width: 390px) {
+  .account-controls { grid-template-columns: minmax(0, 1fr); }
+  .account-controls > button { width: 100%; }
+}
+
+.directory-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; margin-top: 24px; }
+.directory-toolbar .form-row { flex: 1 1 260px; margin: 0; }
+.directory-toolbar .sec-check { margin: 0; }
+
+.administration .workspace-section-heading { margin-bottom: 20px; }
+.administration .requests-filters, .administration .directory-create, .administration .directory-toolbar {
+  max-width: none; margin-block: 16px;
+}
+.administration .requests-filters { padding: 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.administration .form-row { margin: 0; min-width: 0; }
+.administration .hint-text, .specialists p, .specialists .form-row { margin-block: 14px; }
+.administration .workspace-count[role=status] { color: var(--text-muted); padding: 0; background: transparent; }
+.administration table { margin-block: 16px; background: var(--surface); border-radius: 12px; box-shadow: 0 0 0 1px var(--border); }
+.administration th { font-size: var(--font-small); color: var(--text-muted); background: #edf3f9; }
+.administration td { overflow-wrap: anywhere; }
+.administration td small, .account-editor small { margin-top: 4px; color: var(--text-muted); }
+.administration td .status-badge { white-space: normal; }
+.administration td .withdraw-button { padding: 6px; color: var(--danger); background: transparent; border-color: transparent; }
+.administration td .withdraw-button:hover { background: var(--status-error-bg); }
+.administration .workspace-section th:last-child { width: 24%; }
+.account-editor { width: min(460px, 94vw); margin: auto; padding: 24px; border: 0; border-radius: 16px; color: var(--text); overflow-wrap: anywhere; }
+.account-editor::backdrop { background: #09254170; }
+.account-editor h2 { margin-bottom: 18px; }
+.account-controls { align-items: center; gap: 16px; margin-block: 24px; }
+.account-controls .sec-check { margin: 0; }
+@media (max-width: 767px) {
+  .administration tr { padding: 12px 16px; }
+  .administration td { display: grid; grid-template-columns: minmax(0, 38%) minmax(0, 1fr); align-items: center; gap: 10px; }
+  .administration td:first-child { display: block; padding-bottom: 12px; }
+  .administration td:first-child::before { display: none; }
+  .administration td > * { justify-self: start; max-width: 100%; }
+  .administration .directory-create, .administration .requests-filters { padding: 12px; }
+}
+@media (max-width: 480px) {
+  .account-controls { grid-template-columns: minmax(0, 1fr); }
+}
