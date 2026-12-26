@@ -9,10 +9,11 @@ interface Props {
   materialIds: number[];
   documentVersions: Record<number, number>;
   lock: (busy: boolean) => void;
+  onDirty: (dirty: boolean) => void;
   onSubmitted: () => Promise<void>;
 }
 
-export function ServerReview({ id, draft, materialIds, documentVersions, lock, onSubmitted }: Props) {
+export function ServerReview({ id, draft, materialIds, documentVersions, lock, onDirty, onSubmitted }: Props) {
   const [options, setOptions] = useState<ReviewOption[]>();
   const [ids, setIds] = useState<number[]>(draft?.option_ids ?? []);
   const [reason, setReason] = useState(draft?.reason ?? '');
@@ -31,7 +32,10 @@ export function ServerReview({ id, draft, materialIds, documentVersions, lock, o
   const confirmed = readyToConfirm && confirmedVersion === documentSnapshot;
   const revision = useRef(draft?.updated_at ?? null);
   const [error, fail] = useState('');
-  const [saved, setSaved] = useState(!!draft);
+  const snapshot = JSON.stringify([ids, reason, decision, missing]);
+  const [savedSnapshot, setSavedSnapshot] = useState(snapshot);
+  const dirty = savedSnapshot !== snapshot;
+  useEffect(() => onDirty(dirty), [dirty, onDirty]);
   const [retry, setRetry] = useState(0);
   const pending = useRef(false);
 
@@ -59,7 +63,7 @@ export function ServerReview({ id, draft, materialIds, documentVersions, lock, o
         document_confirmed: submit && confirmed, document_versions: submit ? documentVersions : {},
       });
       if (submit) await onSubmitted();
-      else setSaved(true);
+      else setSavedSnapshot(snapshot);
     } catch (e) {
       fail(e instanceof Error ? e.message : 'Не удалось сохранить мнение');
     } finally {
@@ -80,24 +84,22 @@ export function ServerReview({ id, draft, materialIds, documentVersions, lock, o
         Часть критериев больше не действует. Пересмотрите выбор.
         <button onClick={() => {
           setIds(ids.filter(id => options.some(o => o.id === id)));
-          setSaved(false);
         }}>Убрать недействующие критерии</button>
       </p>}
       {options.map(option => <label key={option.id} className="sec-check">
         <input type="checkbox" checked={ids.includes(option.id)} onChange={event => {
           setIds(event.target.checked ? [...ids, option.id] : ids.filter(value => value !== option.id));
-          setSaved(false);
         }} />
         <span>{option.code} · {option.label}{option.description && <small className="hint-text"> — {option.description}</small>}</span>
       </label>)}
       <label className="form-row">Обоснование
-        <textarea maxLength={4000} value={reason} onChange={event => { setReason(event.target.value); setSaved(false); }} />
+        <textarea maxLength={4000} value={reason} onChange={event => setReason(event.target.value)} />
       </label>
       {codes.includes('Ж') && <label className="form-row">Каких сведений не хватает?
-        <textarea maxLength={4000} value={missing} onChange={event => { setMissing(event.target.value); setSaved(false); }} />
+        <textarea maxLength={4000} value={missing} onChange={event => setMissing(event.target.value)} />
       </label>}
       <label className="form-row">Итоговое решение
-        <select value={decision} onChange={event => { setDecision(event.target.value); setSaved(false); }}>
+        <select value={decision} onChange={event => setDecision(event.target.value)}>
           <option value="">Выберите решение</option>
           {Object.entries(decisions).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
         </select>
@@ -114,10 +116,11 @@ export function ServerReview({ id, draft, materialIds, documentVersions, lock, o
         Я проверил разметку всех материалов и подтверждаю сохранённые версии PDF.
       </label>
       <div className="request-actions">
-        <button disabled={saved || (!ids.length && !reason.trim())} onClick={() => save(false)}>Сохранить черновик</button>
+        <button className="save-draft-button" disabled={!dirty} onClick={() => save(false)}>Сохранить черновик</button>
         <button className="new-request-button" disabled={!!issue || !confirmed} onClick={() => save(true)}>Отправить мнение</button>
       </div>
-      {saved && <p role="status">Черновик сохранён</p>}
+      {dirty ? <p role="status">Есть несохранённые изменения</p> :
+        revision.current && <p role="status">Черновик сохранён · {new Date(revision.current).toLocaleString('ru')}</p>}
     </>}
   </section>;
 }

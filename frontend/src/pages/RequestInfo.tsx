@@ -2,11 +2,11 @@ import type { Form } from '../types';
 import { typeLabel, workingDays } from '../api/authorRules';
 import { STATUS_TONES, STATUS_LABELS } from './formStatus';
 
-export function Status({ f }: { f: Form }) {
+export function Status({ f }: { f: Pick<Form, 'status' | 'status_label'> }) {
   return <span className={'status-badge tone-' + STATUS_TONES[f.status]}>{f.status_label || STATUS_LABELS[f.status] || f.status}</span>;
 }
 
-export function Deadline({ f }: { f: Form }) {
+export function Deadline({ f }: { f: Pick<Form, 'first_disclosure_date' | 'publication_date' | 'status'> }) {
   const end = f.first_disclosure_date || f.publication_date;
   if (!end) return <span>Срок не указан</span>;
   if (f.status === 'approved' || f.status === 'archived') return <span>Раскрытие {end}</span>;
@@ -18,7 +18,7 @@ export function Deadline({ f }: { f: Form }) {
   </span>;
 }
 
-export function RecordInfo({ f }: { f: Form }) {
+export function RecordInfo({ f, hideContact = false }: { f: Form; hideContact?: boolean }) {
   const o = f.office;
   return <section className="request-card">
     <h2>{f.title || 'Без названия'}</h2>
@@ -33,7 +33,7 @@ export function RecordInfo({ f }: { f: Form }) {
         {o?.accepted && <p>Принята №{o.accepted.number} · {new Date(o.accepted.at).toLocaleString('ru')}</p>}
       </div>
       <div>
-        <p><strong>{f.author_name}</strong> · {f.contact || 'Контакт не указан'} {f.student && ' · обучающийся'}</p>
+        <p><strong>{f.author_name}</strong>{!hideContact && ' · ' + (f.contact || 'Контакт не указан')}{f.student && ' · обучающийся'}</p>
         {f.author_organization && <p>{f.author_organization}</p>}
         {!!f.returns?.length && <details>
           <summary>Возвраты · {f.returns.length}</summary>

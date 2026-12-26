@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { apiRequest } from '../api/client';
+import { decisions } from '../api/expertRules';
 
 interface Mark {
   actor_id: number;
@@ -15,7 +16,8 @@ export interface Edition {
   registered_on: string;
   document: {
     title: string; content: string; result: string; chair: number; quorum: number;
-    members: { user_id: number; author: string; wording: Record<string, string>; reason: string; version: number }[];
+    members: { user_id: number; author: string; wording: Record<string, string>; reason: string; version: number;
+      decision: string; at: string }[];
   };
   marks: Mark[];
 }
@@ -36,7 +38,10 @@ export function EditionPanel({ edition, item, refresh }: {
   const stop = marks.some(m => m.action === 'disagree');
   const approved = marks.some(m => m.action === 'approve');
   const mine = agreed.some(m => m.actor_id === item?.viewer);
-  const complete = agreed.length === doc.members.length;
+  const memberIds = new Set(doc.members.map(member => member.user_id));
+  const votes = new Set(agreed.filter(mark => memberIds.has(mark.actor_id)).map(mark => mark.actor_id));
+  const quorum = memberIds.size >= doc.quorum && memberIds.size === doc.members.length;
+  const complete = quorum && votes.size === memberIds.size;
 
   async function act(action: Mark['action']) {
     if (!item || pending.current || !confirm((action === 'approve' ? 'Утвердить' :
@@ -56,17 +61,25 @@ export function EditionPanel({ edition, item, refresh }: {
 
   return <section className="request-card">
     <h2>ЭЗ №{number} · версия {version}</h2>
+    {item && <p>Заявка №{item.form_id} {item.viewer === doc.chair &&
+      <span className="role-badge role-chair">Председатель КВЭК</span>}</p>}
     <p>{doc.title} · {edition.registered_on}</p>
     <strong>{doc.result}</strong>
     <p className="opinion-text">{doc.content}</p>
-    <h3>Подтверждения комиссии · {agreed.length} из {doc.members.length}</h3>
+    <h3>Подтверждения комиссии · {votes.size} из {doc.members.length}</h3>
+    <p className={quorum ? 'sec-notice' : 'critical'}>
+      Кворум {quorum ? 'достигнут' : 'не достигнут'} при регистрации ЭЗ.
+      {' '}Подписанных мнений — {memberIds.size}, для кворума нужно {doc.quorum}.
+      {' '}Для утверждения требуется согласие всех членов комиссии с версией {version}.
+    </p>
     {doc.members.map(m => <details key={m.user_id}>
       <summary>{m.author}{m.user_id === doc.chair && ' · Председатель'} · {
         marks.find(mark => mark.actor_id === m.user_id && mark.action !== 'approve')?.action === 'disagree' ?
           'Не согласен' : agreed.some(mark => mark.actor_id === m.user_id) ? 'Согласен' : 'Ожидается'}</summary>
-      <p>Мнение · версия {m.version}</p>
+      <p>Мнение · версия {m.version}{m.at && ' · ' + new Date(m.at).toLocaleString('ru')}</p>
+      {m.decision && <strong>Решение — {decisions[m.decision] ?? m.decision}</strong>}
       {Object.entries(m.wording).map(([code, label]) => <p key={code}>{code} — {label}</p>)}
-      <p>{m.reason}</p>
+      <p className="opinion-text">Обоснование — {m.reason}</p>
     </details>)}
     {marks.map(m => <p key={m.actor_id + m.action}>{m.actor_name} · {labels[m.action]} · {
       new Date(m.recorded_at).toLocaleString('ru')} {m.reason}</p>)}
