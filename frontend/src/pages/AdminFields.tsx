@@ -1,3 +1,4 @@
+import { Table } from './RegistryTable';
 import { useEffect, useRef, useState } from 'react';
 import { apiRequest } from '../api/client';
 
@@ -32,20 +33,30 @@ function Specialists({ field }: { field: Direction }) {
   const eligible = people.filter(p => p.enabled && p.available);
   const visible = people.filter(p => (p.name + ' ' + p.subdivision).toLowerCase().includes(search.trim().toLowerCase()));
   return <section className="specialists" aria-label={'Эксперты направления ' + field.name}>
-    <h3>Эксперты направления</h3>
+    <p>Отметьте экспертов, которых секретарь сможет выбрать для направления «{field.name}».</p>
     <p aria-live="polite">Доступно для назначения · {eligible.length} &nbsp; С правом председательства · {eligible.filter(p => p.chair).length}</p>
     <label className="form-row">Поиск по ФИО или подразделению<input type="search" value={search} onChange={e => setSearch(e.target.value)} /></label>
     {busy && <p role="status">Обработка…</p>}
     {error && <p role="alert" className="error">{error}</p>}
     {!busy && !error && !visible.length && <p>{search ? 'Никого не нашли' : 'Нет активных профилей экспертов'}</p>}
-    {visible.map(person => <label key={person.id} className="sec-check">
-      <input type="checkbox" checked={person.enabled} disabled={busy} onChange={() => change(person)} />
-      <span>{person.name}<small>{person.subdivision}{person.chair && ' · Может быть председателем'}{!person.available && ' · Недоступен'}</small></span>
-    </label>)}
+    {!!visible.length && <Table title="Эксперты направления" key={search} rows={visible}
+      columns={['Эксперт', 'Подразделение', 'Доступность', 'В направлении']} cells={person => [
+        <><strong>{person.name}</strong>{person.chair && <small>Может быть председателем</small>}</>,
+        person.subdivision || 'Не указано',
+        person.available ? 'Доступен' : 'Недоступен',
+        <label className="sec-check">
+          <input type="checkbox" aria-label={'В направлении — ' + person.name} checked={person.enabled}
+            disabled={busy} onChange={() => change(person)} />
+          {person.enabled ? 'Да' : 'Нет'}
+        </label>,
+      ]} />}
   </section>;
 }
 
-export function AdminFields() {
+export function AdminFields({ experts, navigate }: {
+  experts: boolean;
+  navigate: (section: 'fields' | 'experts') => void;
+}) {
   const [rows, setRows] = useState<Direction[]>([]);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -94,8 +105,25 @@ export function AdminFields() {
     finally { pending.current = false; setBusy(false); setChanging(undefined); }
   }
   useEffect(() => { void load(); }, []);
-  return <section className="request-card">
-    <div className="workspace-section-heading"><h2>Справочник направлений</h2>
+  const active = rows.filter(f => f.is_active);
+  const field = active.find(f => f.id === expanded) ?? active[0];
+  if (experts) return <section>
+    <div className="workspace-section-heading">
+      <h1>Эксперты по направлениям</h1>
+      <button className="back-button" onClick={() => navigate('fields')}>К направлениям</button>
+    </div>
+    {error && <p role="alert" className="error">{error}</p>}
+    {busy ? <p role="status">Загрузка…</p> : field ? <>
+      <label className="form-row">Направление экспертизы
+        <select value={field.id} onChange={e => setExpanded(Number(e.target.value))}>
+          {active.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+        </select>
+      </label>
+      <Specialists key={field.id} field={field} />
+    </> : <p className="empty-state">Добавьте или восстановите направление в справочнике.</p>}
+  </section>;
+  return <section className="directions">
+    <div className="workspace-section-heading"><h1>Справочник направлений</h1>
       <button type="button" className="save-draft-button" disabled={busy} onClick={() => load()}>Обновить направления</button></div>
     <p className="hint-text">Управляйте направлениями для заявок. Отключённые направления скрыты при выборе, но сохраняются в ранее созданных заявках.</p>
     <form className="directory-create" onSubmit={e => { e.preventDefault(); void load(true); }}>
@@ -113,16 +141,15 @@ export function AdminFields() {
       <label className="sec-check"><input type="checkbox" checked={showInactive} onChange={e => setShowInactive(e.target.checked)} /> Показать отключённые</label>
       <span className="hint-text">Активных: {rows.filter(f => f.is_active).length} · отключённых: {rows.filter(f => !f.is_active).length}</span>
     </div>
-    <ul className="directory-list">{visible.map(f => <li key={f.id} className={f.is_active ? '' : 'is-inactive'}>
-      <strong>{f.name}</strong>
-      <span className={'status-badge ' + (f.is_active ? 'tone-success' : 'tone-neutral')}>{f.is_active ? 'Доступно в заявках' : 'Отключено'}</span>
-      {f.is_active && <button className="save-draft-button" aria-expanded={expanded === f.id}
-        onClick={() => setExpanded(expanded === f.id ? undefined : f.id)}>Эксперты</button>}
-      <button type="button" className={f.is_active ? 'withdraw-button' : 'save-draft-button'} disabled={busy}
-        aria-label={(f.is_active ? 'Отключить направление: ' : 'Восстановить направление: ') + f.name}
-        onClick={() => toggle(f)}>{changing === f.id ? 'Сохранение…' : f.is_active ? 'Отключить' : 'Восстановить'}</button>
-      {f.is_active && expanded === f.id && <Specialists field={f} />}
-    </li>)}</ul>
+    {!!visible.length && <Table title="Направления" key={JSON.stringify([search, showInactive])} rows={visible}
+      columns={['Направление', 'Статус', 'Состав', 'Действие']} cells={f => [
+        <strong>{f.name}</strong>,
+        <span className={'status-badge ' + (f.is_active ? 'tone-success' : 'tone-neutral')}>{f.is_active ? 'Доступно в заявках' : 'Отключено'}</span>,
+        f.is_active ? <button className="back-button" onClick={() => { setExpanded(f.id); navigate('experts'); }}>Эксперты</button> : '—',
+        <button type="button" className={f.is_active ? 'withdraw-button' : 'back-button'} disabled={busy}
+          aria-label={(f.is_active ? 'Отключить направление: ' : 'Восстановить направление: ') + f.name}
+          onClick={() => toggle(f)}>{changing === f.id ? 'Сохранение…' : f.is_active ? 'Отключить' : 'Восстановить'}</button>,
+      ]} />}
     {!!rows.length && !visible.length && <p className="empty-state">{search ? 'Направления не найдены. Измените запрос.' : 'Нет активных направлений. Добавьте новое или покажите отключённые, чтобы восстановить направление.'}</p>}
   </section>;
 }

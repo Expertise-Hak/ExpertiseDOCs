@@ -50,20 +50,23 @@ export async function testAdminWorkspace() {
     one('form').requestSubmit();
     await until(() => text().includes('Тестовый Эксперт') && text().includes('Реестр пользователей'), 'users');
     if (!text().includes('admin@example.test') || !text().includes('Не входил')) throw Error('roster details');
-    [...document.querySelectorAll('.account-card')].find(card => card.innerText.includes('expert@example.test')).querySelector('summary').click();
-    const roleSelect = [...document.querySelectorAll('.account-card select')].find(s => s.closest('.account-card').innerText.includes('expert@example.test'));
+    const expertRow = () => [...document.querySelectorAll('.user-roster tbody tr')].find(row => row.innerText.includes('expert@example.test'));
+    async function openEditor() {
+      expertRow().querySelector('button').click();
+      await until(() => one('dialog[open]')?.innerText.includes('expert@example.test'), 'access editor');
+      return one('dialog[open]');
+    }
+    let expertCard = await openEditor();
+    const roleSelect = expertCard.querySelector('select');
     if (!roleSelect) throw Error('role selector missing');
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(roleSelect, 'IECC_secretary');
     roleSelect.dispatchEvent(new Event('change', { bubbles: true }));
-    let expertCard = [...document.querySelectorAll('.account-card')].find(card => card.innerText.includes('expert@example.test'));
     [...expertCard.querySelectorAll('button')].find(b => b.textContent.includes('Сохранить роль')).click();
     await until(() => people[1].role === 'IECC_secretary' &&
       calls.filter(call => call === 'GET /admin/users').length > 1 &&
-      [...document.querySelectorAll('.account-card')].some(card => card.innerText.includes('expert@example.test') && card.innerText.includes('Секретарь КВЭК')),
-      'role change');
-    expertCard = [...document.querySelectorAll('.account-card')].find(card => card.innerText.includes('expert@example.test'));
-    expertCard.querySelector('summary').click();
-    const check = [...document.querySelectorAll('.account-card input[type=checkbox]')].find(i => i.closest('.account-card').innerText.includes('expert@example.test'));
+      expertRow()?.innerText.includes('Секретарь КВЭК'), 'role change');
+    expertCard = await openEditor();
+    const check = expertCard.querySelector('input[type=checkbox]');
     check.click();
     [...expertCard.querySelectorAll('button')].find(b => b.textContent.includes('Заблокировать доступ')).click();
     await until(() => people[1].status === 'blocked' && text().includes('Заблокирован'), 'status change');
