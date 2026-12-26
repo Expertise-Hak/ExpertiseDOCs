@@ -78,7 +78,14 @@ for (const flow of ['А', 'Б', 'direct']) {
       await expect(page.getByText('По выбранным условиям заявок нет.', { exact: false })).toBeVisible();
       await page.getByRole('button', { name: /^Назначить группу/ }).click();
       await expect(page.locator('.request-row')).toHaveCount(1);
-      await expect(page.locator('.work-stages [aria-pressed=true]')).toHaveCSS('background-image', /linear-gradient/);
+      const active = page.locator('.dashboard-nav [aria-current=page]:visible');
+      await expect(active).toContainText('Назначить группу');
+      await expect(active).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+      await page.getByLabel('До раскрытия').selectOption('regular');
+      await expect(page.locator('.request-row')).toHaveCount(0);
+      await page.getByLabel('До раскрытия').selectOption('missing');
+      await page.getByRole('combobox', { name: 'Направление', exact: true }).selectOption({ label: form.field_name });
+      await expect(page.locator('.request-row')).toHaveCount(1);
       await page.screenshot({ path: 'test-results/group-queue.png', fullPage: true });
     }
     await page.getByRole('button', { name: /Материал для экспертной группы/ }).click();
@@ -87,15 +94,22 @@ for (const flow of ['А', 'Б', 'direct']) {
       for (const c of candidates) await page.getByRole('checkbox', { name: new RegExp(c.name) }).check();
       await page.getByLabel('Председатель группы', { exact: true }).selectOption('101');
       await expect(start).toBeDisabled();
+      await page.getByRole('button', { name: 'Вернуть автору', exact: true }).click();
+      await expect(page.getByLabel(/Причина возврата/)).toBeVisible();
+      await expect(start).toBeHidden();
+      await page.getByRole('button', { name: 'Экспертная группа', exact: true }).click();
+      await expect(page.getByLabel('Председатель группы', { exact: true })).toHaveValue('101');
       for (const width of [1440, 768, 390, 320]) {
         await page.setViewportSize({ width, height: 900 });
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        const name = page.locator('.candidate-name strong').first();
+        expect((await name.boundingBox())!.width).toBeGreaterThan(100);
         await page.screenshot({ path: `test-results/direct-${width}.png`, fullPage: true });
       }
-      await page.getByRole('button', { name: 'Проверить документы ↓' }).click();
+      await page.getByRole('button', { name: 'Проверить документы' }).click();
       await expect(page.locator('#intake-check')).toBeFocused();
       for (const check of await page.locator('#intake-check input[type=checkbox]').all()) await check.check();
-      await page.getByText('К назначению группы ↑').click();
+      await page.getByText('К назначению группы').click();
       await expect(start).toBeEnabled();
       await start.click();
       await expect(page.locator('.group-member')).toHaveCount(3);

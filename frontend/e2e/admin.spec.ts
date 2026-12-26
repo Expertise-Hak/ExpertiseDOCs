@@ -7,6 +7,12 @@ test('real admin workspace loads users, directions and persists access changes',
     return suite.testAdminWorkspace();
   });
   expect(result.assertions).toBeGreaterThanOrEqual(12);
+  const edit = page.getByRole('button', { name: /Изменить доступ — Тестовый Эксперт/ });
+  await edit.click();
+  await expect(page.getByRole('dialog')).toContainText('expert@example.test');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(edit).toBeFocused();
   await page.screenshot({ path: 'test-results/admin-workspace.png', fullPage: true });
   for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024 },
     { width: 390, height: 844 }, { width: 320, height: 700 }]) {

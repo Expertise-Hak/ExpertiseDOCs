@@ -9,3 +9,12 @@ test('file adapters enforce role-scoped preview and S3 download contracts', asyn
   });
   await info.attach('scenario-result', { body: JSON.stringify(result), contentType: 'application/json' });
 });
+
+test('secretary, expert and administrator use their own workspace and document actions', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const suite = await import('/tests/roles-real.browser.js');
+    return suite.testRolesReal();
+  });
+  expect(result).toContain('admin chair controls');
+});

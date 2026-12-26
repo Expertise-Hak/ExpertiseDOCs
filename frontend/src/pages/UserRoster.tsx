@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { Table } from './RegistryTable';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { apiRequest } from '../api/client';
 import { roles } from '../api/admin.interface';
 import type { Role } from '../types';
@@ -6,17 +7,23 @@ import './adminWorkspace.css';
 
 interface Account { id: number; full_name: string; email: string; role: Role | null; status: 'active' | 'blocked'; last_login: string | null }
 
-function AccountCard({ account, reload }: { account: Account; reload: () => Promise<void> }) {
+function AccessEditor({ account, reload, close }: { close: () => void; account: Account; reload: () => Promise<void> }) {
   const [role, setRole] = useState<Role>(account.role ?? 'author');
   const [blocked, setBlocked] = useState(account.status === 'blocked');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const node = dialog.current!;
+    node.showModal();
+    return () => node.close();
+  }, []);
   async function changeRole() {
     if (busy || role === account.role || !confirm(`Изменить роль пользователя ${account.full_name} на «${roles[role]}»?`)) return;
     setBusy(true); setError('');
     try {
       await apiRequest(`/admin/users/${account.id}/role`, { method: 'PATCH', body: JSON.stringify({ role_name: role }) });
-      await reload();
+      close(); await reload();
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
@@ -25,24 +32,23 @@ function AccountCard({ account, reload }: { account: Account; reload: () => Prom
     setBusy(true); setError('');
     try {
       await apiRequest(`/admin/users/${account.id}/status`, { method: 'PATCH', body: JSON.stringify({ status: blocked ? 'blocked' : 'active' }) });
-      await reload();
+      close(); await reload();
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
-  return <article className="account-card account-row">
-    <div className="account-identity"><h3>{account.full_name}</h3><p>{account.email}</p></div>
-    <span className="account-role">{account.role ? roles[account.role] : 'Роль не назначена'}</span>
-    <span className={'status-badge ' + (account.status === 'active' ? 'tone-success' : 'tone-error')}>{account.status === 'active' ? 'Активен' : 'Заблокирован'}</span>
-    <small>Последний вход: {account.last_login ? new Date(account.last_login).toLocaleString('ru') : 'Не входил'}</small>
-    <details className="account-editor"><summary aria-label={"Изменить доступ — " + account.full_name}>Изменить доступ</summary>
+  return <dialog ref={dialog} className="account-editor" aria-labelledby="access-title"
+    onCancel={e => { e.preventDefault(); if (!busy) close(); }}>
+    <h2 id="access-title">Изменить доступ</h2>
+    <strong>{account.full_name}</strong><small>{account.email}</small>
+    <p className="hint-text">Роль и блокировка сохраняются отдельно.</p>
     <div className="account-controls">
       <label className="form-row">Роль
-        <select value={role} disabled={busy} onChange={e => setRole(e.target.value as Role)}>
+        <select value={role} disabled={busy || blocked !== (account.status === 'blocked')} onChange={e => setRole(e.target.value as Role)}>
           {Object.entries(roles).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select>
       </label>
       <button className="back-button" disabled={busy || role === account.role} onClick={changeRole}>Сохранить роль</button>
-      <label className="sec-check"><input type="checkbox" checked={blocked} disabled={busy}
+      <label className="sec-check"><input type="checkbox" checked={blocked} disabled={busy || role !== (account.role ?? 'author')}
         onChange={e => setBlocked(e.target.checked)} /> Заблокирован</label>
       <button className={blocked ? 'withdraw-button' : 'save-draft-button'}
         disabled={busy || blocked === (account.status === 'blocked')} onClick={changeStatus}>
@@ -50,13 +56,13 @@ function AccountCard({ account, reload }: { account: Account; reload: () => Prom
       </button>
     </div>
     {error && <p role="alert" className="error">{error} Обновите запись и повторите действие.</p>}
-    </details>
-  </article>;
+    <button className="back-button" onClick={close} disabled={busy}>Закрыть</button>
+  </dialog>;
 }
 
 export function UserRoster() {
   const [accounts, setAccounts] = useState<Account[]>([]);
-  const [page, setPage] = useState(0);
+  const [editing, edit] = useState<Account>();
   const [search, setSearch] = useState('');
   const [role, setRole] = useState('');
   const [status, setStatus] = useState('');
@@ -74,10 +80,8 @@ export function UserRoster() {
   useEffect(() => { void load(); }, []);
   const rows = accounts.filter(a => (!role || a.role === role) && (!status || a.status === status) &&
     `${a.full_name} ${a.email}`.toLowerCase().includes(search.trim().toLowerCase()));
-  useEffect(() => { setPage(0); }, [search, role, status]);
-  const offset = page * 15 < rows.length ? page * 15 : 0;
   return <section className="user-roster">
-    <div className="workspace-section-heading"><h2>Реестр пользователей</h2>
+    <div className="workspace-section-heading"><h1>Реестр пользователей</h1>
       <button className="save-draft-button" disabled={busy} onClick={load}>Обновить пользователей</button></div>
     <div className="requests-filters">
       <label className="form-row">ФИО или email<input type="search" value={search} onChange={e => setSearch(e.target.value)} /></label>
@@ -94,13 +98,18 @@ export function UserRoster() {
       <p className="workspace-count" role="status">Найдено: {rows.length}{rows.length !== accounts.length && ' из ' + accounts.length}</p>
       {!rows.length && <p className="empty-state">{accounts.length ? 'Измените запрос или сбросьте фильтры.' : 'После регистрации пользователи появятся здесь.'}</p>}
       {(search || role || status) && <button className="back-button" onClick={() => { setSearch(''); setRole(''); setStatus(''); }}>Сбросить фильтры</button>}
-      <div className="account-roster-list">{rows.slice(offset, offset + 15).map(a =>
-        <AccountCard key={[a.id, a.role, a.status].join("-")} account={a} reload={load} />)}</div>
-      {rows.length > 15 && <nav className="request-actions" aria-label="Страницы пользователей">
-        <button className="back-button" disabled={!offset} onClick={() => setPage(page - 1)}>Назад</button>
-        <span>{offset + 1}–{Math.min(offset + 15, rows.length)} из {rows.length}</span>
-        <button className="back-button" disabled={offset + 15 >= rows.length} onClick={() => setPage(page + 1)}>Далее</button>
-      </nav>}
+      {!!rows.length && <Table title="Пользователи" key={JSON.stringify([search, role, status])} rows={rows}
+        columns={['ФИО и email', 'Роль', 'Статус', 'Последний вход', 'Доступ']}
+        cells={a => [
+          <><strong>{a.full_name}</strong><small>{a.email}</small></>,
+          a.role ? roles[a.role] : 'Роль не назначена',
+          <span className={'status-badge ' + (a.status === 'active' ? 'tone-success' : 'tone-error')}>
+            {a.status === 'active' ? 'Активен' : 'Заблокирован'}
+          </span>,
+          a.last_login ? new Date(a.last_login).toLocaleString('ru') : 'Не входил',
+          <button className="back-button" aria-label={'Изменить доступ — ' + a.full_name} onClick={() => edit(a)}>Изменить</button>,
+        ]} />}
+      {editing && <AccessEditor account={editing} close={() => edit(undefined)} reload={load} />}
     </>}
   </section>;
 }
