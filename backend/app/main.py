@@ -45,7 +45,7 @@ from app.certificate_service import (
     build_certificate_pdf,
 )
 
-from app import conclusions, material_uploads, review_documents
+from app import conclusions, expert_availability, material_uploads, review_documents
 from app.material_pdf import validate_pdf
 from app.opinions import lifespan as opinion_lifespan, confirmation_error
 
@@ -1910,6 +1910,12 @@ def check_author_certificate(form_id: int, certificate_id: int, data: Certificat
     return serialize_certificate(db, certificate)
 
 
+def has_critical_deadline(form: Form, today: date) -> bool:
+    target_date = form.first_disclosure_date or form.publication_date
+    days_left = working_days_between(today, target_date) if target_date else 0
+    return days_left <= 15
+
+
 @app.get('/secretary/forms', response_model=list[FormResponse], tags=['Secretary'], summary='Реестр заявок секретаря')
 def secretary_forms(status_filter: FormStatus | None = Query(default=None, alias='status'), critical_only: bool = False, search: str | None = None, db: Session = Depends(get_db), user: User = Depends(require_role('IECC_secretary'))):
     query = secretary_visible_forms(load_form_query(db))
@@ -1918,9 +1924,7 @@ def secretary_forms(status_filter: FormStatus | None = Query(default=None, alias
     today = date.today()
     candidates = query.all()
     for item in candidates:
-        target_date = item.first_disclosure_date or item.publication_date
-        days_left = working_days_between(today, target_date) if target_date else 0
-        critical = days_left <= 15
+        critical = has_critical_deadline(item, today)
         if item.is_critical != critical:
             item.is_critical = critical
             if critical and item.critical_since is None:
@@ -2000,18 +2004,24 @@ def secretary_form_detail(form_id: int, db: Session = Depends(get_db), user: Use
     ).order_by(CertificateAudit.id).all()
     fields = db.query(Field).filter_by(is_active=True).order_by(Field.name).all() if form.status == FormStatus.ACCEPTED else []
     opinions = db.execute(text("""
-        SELECT o.version, o.recorded_at, o.opinion FROM opinion_records o
+        SELECT o.assignment_id, o.version, o.recorded_at, o.opinion FROM opinion_records o
         JOIN form_assignments a ON a.id=o.assignment_id AND a.status='completed'
         WHERE o.form_id = :fid AND o.confirmed ORDER BY o.recorded_at, o.assignment_id
     """), {"fid": form.id}).mappings()
+    documents = {}
+    for row in review_documents.secretary_documents(db, form.id):
+        documents.setdefault(row["assignment_id"], []).append({
+            "id": row["object_id"], "filename": row["filename"],
+        })
     drafts = db.query(FinalConclusion).filter_by(form_id=form.id, status=ConclusionStatus.DRAFT.value
         ).order_by(FinalConclusion.version.desc()).all()
     route = confirmed_route(db, form)
     selection = commission_selection(db, form)
     confirmed = selection and form.status == FormStatus.ACCEPTED and route == selection["route"]
     return dict(serialize_form(db, form, author_details=True), version=len(submissions),
+                is_critical=has_critical_deadline(form, date.today()),
                 edition=conclusions.current_edition(db, form.id),
-                opinions=[dict(row) for row in opinions],
+                opinions=[dict(row, documents=documents.get(row["assignment_id"], [])) for row in opinions],
                 conclusion_drafts=[dict(version=d.version, content=d.content) for d in drafts],
                 selection=selection if confirmed else None,
                 group_preview=None if confirmed else selection,
@@ -2173,16 +2183,22 @@ def commission_selection(db: Session, form: Form):
     """)).scalars())
     rows = (db.query(Expert).join(Expert.user).join(User.role).options(joinedload(Expert.user))
             .filter(Expert.fields.any(form.field_id), User.status == UserStatus.ACTIVE, Role.code == "expert")
-            .order_by(Expert.load, Expert.id).all())
-    substitutes = {e.substitute for e in rows if e.status in (ExpertStatus.VACATION, ExpertStatus.BUSINESS_TRIP)}
+            .all())
+    today = date.today()
+    substitutes = {e.substitute for e in rows if expert_availability.administrative_absence(e, today)}
     loads = dict(db.query(FormAssignment.expert_id, func.count(FormAssignment.id)).filter(
         FormAssignment.status == AssignmentStatus.ACTIVE,
         FormAssignment.expert_id.in_([e.id for e in rows])
     ).group_by(FormAssignment.expert_id).all())
     candidates = [dict(id=e.id, name=e.user.full_name, chair=e.user_id in chairs,
-                       substitute=e.id in substitutes, load=loads.get(e.id, 0))
-                  for e in rows if e.status == ExpertStatus.AVAILABLE and not conflicted(e, form.author_id, excluded)]
-    candidates.sort(key=lambda e: (not e["substitute"], e["load"]))
+                       substitute=e.id in substitutes, load=loads.get(e.id, 0),
+                       accepts_urgent=e.accepts_urgent, reserve_only=e.reserve_only)
+                  for e in rows if expert_availability.available_for_assignment(e, today)
+                  and not conflicted(e, form.author_id, excluded)]
+    urgent = has_critical_deadline(form, today)
+    candidates.sort(key=lambda candidate: expert_availability.ranking_key(candidate, urgent))
+    for rank, candidate in enumerate(candidates, 1):
+        candidate["rank"] = rank
     return dict(route=route, minimum=minimum, quorum=quorum, candidates=candidates)
 
 
@@ -2246,7 +2262,8 @@ def assign_experts(form_id: int, data: AssignExperts, db: Session = Depends(get_
     # Keep account status and role stable until the assignments commit.
     db.query(User).filter(User.id.in_([item.user_id for item in experts])).order_by(
         User.id).with_for_update(read=True, of=User).populate_existing().all()
-    if any(item.status != ExpertStatus.AVAILABLE or item.user is None
+    today = date.today()
+    if any(not expert_availability.available_for_assignment(item, today) or item.user is None
            or item.user.status != UserStatus.ACTIVE or item.user.role is None
            or item.user.role.code != "expert" for item in experts):
         raise HTTPException(409, "Назначать можно только доступных экспертов с активной учётной записью")
@@ -2445,4 +2462,5 @@ app.include_router(conclusions.router)
 app.include_router(upload_router)
 app.include_router(s3_files_router)
 app.include_router(review_documents.router)
+app.include_router(expert_availability.router)
 app.include_router(material_uploads.router)

@@ -27,9 +27,9 @@ def convert_to_pdf(content: bytes, suffix: str) -> bytes:
         validate_pdf(BytesIO(content))
         return content
 
-    endpoint = os.getenv("GOTENBERG_URL")
+    endpoint = os.getenv("GOTENBERG_URL", "").strip()
     if not endpoint:
-        raise HTTPException(503, "Конвертация временно недоступна. Можно загрузить готовый PDF.")
+        raise HTTPException(503, "Конвертер не настроен: в API отсутствует GOTENBERG_URL. Можно загрузить готовый PDF.")
     boundary = uuid4().hex
     header = (
         f'--{boundary}\r\nContent-Disposition: form-data; name="files"; '

@@ -27,11 +27,16 @@ export async function testRolesReal() {
         version: 1, decision: 'В', at: '2026-01-01', wording: { В: 'Запрет' }, reason: 'Обоснование' })) },
     marks: [2,3].map(actor_id => ({actor_id,actor_name:'Эксперт '+actor_id,action:'agree',recorded_at:'2026-01-01'})) };
   let role, submitted = false, returned = false, writes = 0, denied = 0;
+  let availability = {availability:'ready',accepts_urgent:false,reserve_only:false,
+    directions:['Физика'],can_be_assigned:true};
   const png = await new Promise(resolve => document.createElement('canvas').toBlob(resolve, 'image/png'));
   const documentName = 'Приложение с кириллицей.png';
   const attachment = {id:24, name:documentName, size:png.size, type:'research', checksum:'fixture'};
   const form = { id: 8, type: 'theses', status: 'submitted', title: 'Пробный материал', coauthors: [], files: [attachment],
     language: 'ru', print_sheets: '2', author_name: 'Тестовый Автор', field_name: 'Физика' };
+  const opinions = [1, 2].map(id => ({assignment_id:id, version:1, recorded_at:'2026-01-01',
+    opinion:{author:`Эксперт ${id}`,decision:'А',reason:'Замечание',wording:{А:'Критерий'}},
+    documents:[{id:`review-${id}`,filename:`Замечания ${id}.pdf`}]}));
   window.confirm = () => true;
   const saved = [];
   function interceptDownload(e) {
@@ -66,7 +71,9 @@ export async function testRolesReal() {
       if (path === '/secretary/forms') return Response.json([form, {...form,id:9,status:'awaiting_approvement'}]);
       if (path.endsWith('/returns')) return Response.json([]);
       if (path.endsWith('/8')) return Response.json(form);
-      if (path.endsWith('/9')) return Response.json({...form,id:9,status:'awaiting_approvement'});
+      if (path.endsWith('/9')) return Response.json({...form,id:9,status:'awaiting_approvement',opinions});
+      if (path === '/secretary/forms/9/review-documents/review-2')
+        return new Response('%PDF-test', {headers:{'Content-Type':'application/pdf'}});
       if (path.endsWith('/return') && JSON.parse(init.body).reason === 'Исправьте материал') {
         returned = true;
         return Response.json({...form,status:'rejected'});
@@ -74,6 +81,10 @@ export async function testRolesReal() {
       if (path.endsWith('/conclusion')) return Response.json({id:1,form_id:9,version:2,status:'draft'});
     }
     if (role === 'expert') {
+      if (path === '/expert/me/availability') {
+        if (init.method === 'PUT') availability = {...availability,...JSON.parse(init.body)};
+        return Response.json(availability);
+      }
       if (path === '/expert/conclusions') return Response.json(showEdition ? [edition] : []);
       if (path === '/expert/conclusions/9') {
         const {action,version} = JSON.parse(init.body);
@@ -127,6 +138,12 @@ export async function testRolesReal() {
     await until(()=>one('.request-row'),'draft card');
     one('.request-row').click();
     await until(()=>button('Создать черновик'),'draft action');
+    const expertOpinion = [...document.querySelectorAll('details')]
+      .find(detail => detail.querySelector('summary')?.textContent.includes('Эксперт 2'));
+    expertOpinion.querySelector('summary').click();
+    await until(()=>[...expertOpinion.querySelectorAll('button')].some(item=>item.textContent==='Скачать PDF'),'signed PDF');
+    [...expertOpinion.querySelectorAll('button')].find(item=>item.textContent==='Скачать PDF').click();
+    await until(()=>saved.includes('Замечания 2.pdf'),'independent signed PDF download');
     fill('textarea','Текст');
     await until(()=>!button('Создать черновик').disabled,'content');
     button('Создать черновик').click();
@@ -135,6 +152,10 @@ export async function testRolesReal() {
     await login('expert');
     await until(()=>one('.request-row'),'assignment');
     if (!contains('Председатель КВЭК') || !contains('Второй материал')) throw Error('assignment summary');
+    await until(()=>button('Сохранить доступность'),'availability settings');
+    [...document.querySelectorAll('label')].find(label => label.textContent.includes('Готов принять срочные заявки')).click();
+    button('Сохранить доступность').click();
+    await until(()=>contains('Доступность сохранена.') && availability.accepts_urgent,'saved availability');
     fill('input[type=search]', 'тестовый автор');
     await until(()=>!contains('Второй материал') && one('.request-row'),'assignment search');
     one('.request-row').click();

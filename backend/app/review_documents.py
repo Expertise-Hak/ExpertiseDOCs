@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, require_role
 from app.database import get_db, session
-from app.dependencies.permissions import get_expert_assignment, get_owned_form, secretary_visible_forms
+from app.dependencies.permissions import get_expert_assignment, get_owned_form, get_secretary_form, secretary_visible_forms
 from app.file_storage import FileStorage, get_file_storage
 from app.material_uploads import stream_material
 from app.material_pdf import material_pdf_path, validate_pdf
@@ -268,6 +268,29 @@ def publish_documents(db: Session, form_id: int, return_id: int):
             WHERE v.assignment_id=a.id AND v.opinion_version IS NOT NULL
         )
     """), dict(form=form_id)).scalar_one()
+
+
+def secretary_documents(db: Session, form_id: int, object_id: UUID | None = None):
+    return db.execute(text("""
+        SELECT v.assignment_id, v.object_id, v.owner_id, v.filename
+        FROM review_document_versions v
+        JOIN form_assignments a ON a.id=v.assignment_id AND a.status='completed'
+        JOIN opinion_records o ON o.assignment_id=a.id AND o.form_id=a.form_id
+            AND o.version=v.opinion_version AND o.confirmed AND o.actor_id=v.owner_id
+        WHERE a.form_id=:form AND (CAST(:object AS uuid) IS NULL OR v.object_id=CAST(:object AS uuid))
+        ORDER BY v.assignment_id, v.source_file_id
+    """), dict(form=form_id, object=object_id)).mappings().all()
+
+
+@router.get("/secretary/forms/{form_id}/review-documents/{object_id}",
+            summary="Просмотреть подписанный PDF эксперта по заявке")
+def secretary_review_pdf(form_id: int, object_id: UUID, db: Session = Depends(get_db),
+                         user: User = Depends(require_role("IECC_secretary"))):
+    get_secretary_form(db, form_id)
+    rows = secretary_documents(db, form_id, object_id)
+    if not rows:
+        raise HTTPException(404, "Подписанный PDF эксперта не найден")
+    return stream_pdf(review_storage(), rows[0])
 
 
 def published_documents(db: Session, form_id: int, object_id: UUID | None = None):

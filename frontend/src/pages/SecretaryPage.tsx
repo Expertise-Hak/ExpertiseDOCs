@@ -1,9 +1,10 @@
 import { clearFilters, filterRegistry, RegistryFilters } from './RegistryFilters';
 import { EditionPanel } from './EditionPanel';
 import { decisions } from '../api/expertRules';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { currentCertificate } from '../api/authorRules';
 import { USE_MOCK } from '../api/client';
+import { downloadSecretaryReviewDocument } from '../api/reviewDocuments';
 import { previewPreparedMaterial } from '../api/files.real';
 import { downloadBlob, fileLabels } from '../api/download';
 import { DocumentActions } from './DocumentPreview';
@@ -17,6 +18,8 @@ import { Status, Deadline, RecordInfo } from './RequestInfo';
 import { MemoPanel } from './MemoPanel';
 import { Assignment, ConclusionDraft, ExternalReview, Inspection, Issue, ReturnAfterReview, Review, RouteSelection } from './SecretaryActions';
 import './secretaryWorkspace.css';
+
+const ReviewPdf = lazy(() => import('./ReturnedReviewPdf'));
 
 function needsDecision(f: Form) {
   return disputed(f) || !!f.edition?.marks.some(mark => mark.action === 'disagree');
@@ -277,12 +280,16 @@ export function SecretaryPage() {
           </section>}
           {!!selected.opinions?.length && <section className="request-card">
             <h2>Подтверждённые мнения</h2>
-            {selected.opinions.map(({opinion, version, recorded_at}, index) => <details key={index}>
+            {selected.opinions.map(({assignment_id, opinion, version, recorded_at, documents}, index) => <details key={assignment_id ?? index}>
               <summary>{opinion.author} · {decisions[opinion.decision]}</summary>
               <p>Версия {version} · {new Date(recorded_at).toLocaleString('ru')}</p>
               {Object.entries(opinion.wording).map(([code, label]) => <p key={code}>{code} — {label}</p>)}
               <p>Обоснование: {opinion.reason}</p>
               {opinion.missing && <p>Недостающие сведения: {opinion.missing}</p>}
+              {!!documents?.length && <Suspense fallback={<p role="status">Загружаем просмотр PDF…</p>}>
+                {documents.map(document => <ReviewPdf key={document.id} formId={selected.id}
+                  document={{ ...document, expert: null }} loadPdf={downloadSecretaryReviewDocument} />)}
+              </Suspense>}
             </details>)}
           </section>}
           {selected.edition && <EditionPanel edition={selected.edition} />}
