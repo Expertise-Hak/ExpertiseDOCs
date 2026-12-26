@@ -1,6 +1,6 @@
 import { apiRequest, ApiError } from './client';
 import type { Form } from '../types';
-import type { ExpertApi, ServerDraft } from './expert.interface';
+import type { AssignmentRow, ExpertApi, ServerDraft } from './expert.interface';
 import { formDocuments } from './expertRules';
 import { adaptForm } from './forms.real';
 import { downloadDocument } from './files.real';
@@ -32,18 +32,23 @@ export async function saveReview(id: number, option_ids: number[], reason: strin
 
 export const expertReal: ExpertApi = {
   async list() {
-    const rows = await apiRequest<{ assignment_id: number; review_status: string | null }[]>('/expert/assignments');
-    // The list DTO contains no title or disclosure date.
-    return Promise.all(rows.map(async row => ({
-      ...await expertReal.get(row.assignment_id),
-      notice: row.review_status === 'draft' ? 'Есть сохранённый черновик' : undefined,
-    })));
+    const rows = await apiRequest<(Omit<AssignmentRow['form'], 'id' | 'status'> & {
+      assignment_id: number; form_id: number; review_status: string | null; is_chair: boolean;
+    })[]>('/expert/assignments', { cache: 'no-store' });
+    return Promise.all(rows.map(async row => {
+      const notice = row.review_status === 'draft' ? 'Есть сохранённый черновик' : undefined;
+      // Older API deployments only return assignment identifiers.
+      if (!('title' in row)) return { ...await expertReal.get(row.assignment_id), notice };
+      return { id: row.assignment_id, notice, isChair: row.is_chair,
+        form: { id: row.form_id, title: row.title, author_name: row.author_name, status: 'under_review' as const,
+          first_disclosure_date: row.first_disclosure_date, publication_date: row.publication_date } };
+    }));
   },
   async get(id) {
-    const data = await apiRequest<{ assignment_id: number; form: Form; review_draft?: ServerDraft | null; document_versions?: Record<number, number> }>('/expert/assignments/' + id, { cache: 'no-store' });
+    const data = await apiRequest<{ assignment_id: number; form: Form; is_chair?: boolean; review_draft?: ServerDraft | null; document_versions?: Record<number, number> }>('/expert/assignments/' + id, { cache: 'no-store' });
     if (data.assignment_id !== id) throw Error('Получено другое назначение. Обновите список.');
     const form = adaptForm(data.form);
-    return { id, form, serverDraft: data.review_draft, documentVersions: data.document_versions, documents: formDocuments(form) };
+    return { id, form, isChair: data.is_chair, serverDraft: data.review_draft, documentVersions: data.document_versions, documents: formDocuments(form) };
   },
   async preview(id, fileId) {
     const card = await expertReal.get(id);

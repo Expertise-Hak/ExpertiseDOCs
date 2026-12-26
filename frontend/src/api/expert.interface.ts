@@ -63,8 +63,12 @@ export type ExpertCommand =
   | { kind: 'draft' | 'sign'; input: ReviewInput; preview?: string }
   | { kind: 'final'; version: number; agree: boolean; reason: string };
 
+export type AssignmentRow = Pick<Assignment, 'id' | 'notice' | 'isChair' | 'final'> & {
+  form: Pick<Form, 'id' | 'title' | 'author_name' | 'publication_date' | 'first_disclosure_date' | 'status' | 'status_label'>;
+};
+
 export interface ExpertApi {
-  list(): Promise<Assignment[]>;
+  list(): Promise<AssignmentRow[]>;
   get(id: number): Promise<Assignment>;
   preview(id: number, fileId: number): Promise<Blob>;
   approve(id: number, revision: number | undefined, version: number): Promise<string>;

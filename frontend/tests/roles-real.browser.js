@@ -24,7 +24,7 @@ export async function testRolesReal() {
   const edition = { form_id: 9, viewer: 1, number: 'ЭЗ-009', version: 2, registered_on: '2026-01-01',
     document: { title: 'Пробный материал', content: 'Текст', result: 'Публикация запрещена', chair: 1,
       quorum: 2, members: [1,2,3].map(user_id => ({ user_id, author: 'Эксперт ' + user_id,
-        version: 1, wording: { В: 'Запрет' }, reason: 'Обоснование' })) },
+        version: 1, decision: 'В', at: '2026-01-01', wording: { В: 'Запрет' }, reason: 'Обоснование' })) },
     marks: [2,3].map(actor_id => ({actor_id,actor_name:'Эксперт '+actor_id,action:'agree',recorded_at:'2026-01-01'})) };
   let role, submitted = false, returned = false, writes = 0, denied = 0;
   const png = await new Promise(resolve => document.createElement('canvas').toBlob(resolve, 'image/png'));
@@ -82,7 +82,10 @@ export async function testRolesReal() {
         if (action === 'approve') showEdition = false;
         return Response.json(edition);
       }
-      if (path === '/expert/assignments') return Response.json(submitted ? [] : [{assignment_id:4}]);
+      if (path === '/expert/assignments') return Response.json(submitted ? [] : [
+        {assignment_id:4, form_id:8, title:form.title, author_name:form.author_name, is_chair:true},
+        {assignment_id:5, form_id:10, title:'Второй материал', author_name:'Другой автор'}
+      ]);
       if (path.endsWith('/4')) return Response.json({assignment_id:4,
         review_draft:writes ? {option_ids:[88],reason:'Сохранённый текст',updated_at:'2026-01-01T10:00:00Z'} : null, form:{...form,status:'under_review'}});
       if (path.endsWith('/review-options')) return Response.json([{id:88,code:'А',label:'Серверный критерий'}]);
@@ -131,6 +134,9 @@ export async function testRolesReal() {
     one('.logout-button').click();
     await login('expert');
     await until(()=>one('.request-row'),'assignment');
+    if (!contains('Председатель КВЭК') || !contains('Второй материал')) throw Error('assignment summary');
+    fill('input[type=search]', 'тестовый автор');
+    await until(()=>!contains('Второй материал') && one('.request-row'),'assignment search');
     one('.request-row').click();
     await until(()=>contains('Серверный критерий'),'options');
     await checkDocument();
@@ -138,6 +144,10 @@ export async function testRolesReal() {
     one('.sec-check input').click();
     fill('textarea','Сохранённый текст');
     await until(()=>!button('Сохранить черновик').disabled,'draft enabled');
+    window.confirm = () => false;
+    button('← К назначениям').click();
+    await until(()=>one('textarea')?.value === 'Сохранённый текст','cancel discard');
+    window.confirm = () => true;
     button('Сохранить черновик').click();
     await until(()=>contains('Черновик сохранён'),'draft saved');
     button('← К назначениям').click();
@@ -158,6 +168,7 @@ export async function testRolesReal() {
     showEdition = true;
     button('Обновить').click();
     await until(()=>button('Подтвердить ЭЗ') && contains('Публикация запрещена'),'edition loaded');
+    if (!contains('Кворум достигнут') || !contains('для кворума нужно 2')) throw Error('quorum');
     if (button('Утвердить ЭЗ как председатель')) throw Error('premature approval');
     button('Подтвердить ЭЗ').click();
     await until(()=>button('Утвердить ЭЗ как председатель'),'chair approval');

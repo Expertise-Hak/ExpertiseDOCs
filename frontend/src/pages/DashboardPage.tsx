@@ -15,6 +15,7 @@ interface Props {
   busy?: boolean;
   chair?: boolean;
   onLogout?: () => void;
+  canLogout?: () => boolean;
 }
 
 function NavigationIcon({ label }: { label: string }) {
@@ -34,13 +35,14 @@ function NavigationIcon({ label }: { label: string }) {
   </svg>;
 }
 
-export function DashboardPage({ items = [], busy, chair, onLogout }: Props) {
+export function DashboardPage({ items = [], busy, chair, onLogout, canLogout }: Props) {
   const { user, signOut } = useAuth();
   const drawer = useRef<HTMLDialogElement>(null);
   const [leaving, setLeaving] = useState(false);
   const [logoutError, setLogoutError] = useState(false);
 
   async function logout() {
+    if (canLogout && !canLogout()) return;
     setLeaving(true);
     setLogoutError(false);
     try {
@@ -76,7 +78,7 @@ export function DashboardPage({ items = [], busy, chair, onLogout }: Props) {
         <strong>{user.full_name || user.email}</strong>
         <span className={'role-badge role-' + role}>{chair ? 'Председатель КВЭК' : roles[user.role] ?? user.role}</span>
       </div>
-      <button className="logout-button" disabled={leaving} onClick={() => void logout()}>Выйти</button>
+      <button className="logout-button" disabled={leaving || (canLogout && busy)} onClick={() => void logout()}>Выйти</button>
     </header>
     {logoutError && <p role="alert">Не удалось завершить сессию. Проверьте соединение и повторите выход.</p>}
     {!!items.length && <>

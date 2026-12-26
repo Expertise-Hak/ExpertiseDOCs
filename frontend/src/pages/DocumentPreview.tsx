@@ -108,7 +108,7 @@ function ReviewMaterialPreview({ item, doc, user, version }: {
   user: User;
   version?: number;
 }) {
-  const load = useCallback(() => reviewDocuments(item, doc, user).pdf(), [item, doc, user]);
+  const load = useCallback(() => reviewDocuments(item, doc, user).pdf(version), [item, doc, user, version]);
   return <Preview key={version ?? 0} id={item.id} load={load}
     doc={{ ...doc, name: doc.name.replace(/\.[^.]+$/, '') + '.pdf' }} />;
 }
@@ -129,7 +129,10 @@ export function DocumentPreview({ item, documentVersions, onSaved }: {
     {item.externalResult && <p>Внешний ответ — {item.externalResult}</p>}
     {!item.documents.length && <p>Документы не приложены.</p>}
     {item.documents.map(d => <button key={d.id} className="back-button" aria-pressed={selected === d.id}
-      onClick={() => { setEditing(false); select(d.id); }}>{d.label} · {d.name}{fileSize(d.size)}</button>)}
+      onClick={() => { setEditing(false); select(d.id); }}>{d.label} · {d.name}{fileSize(d.size)}
+      {!USE_MOCK && d.type === 'material' && <small>{documentVersions[d.id]
+        ? ' · Разметка сохранена · v' + documentVersions[d.id] : ' · PDF ещё не сохранён'}</small>}
+    </button>)}
     {doc && <><strong>{doc.name}</strong>
       {material && <button type="button" className="new-request-button" onClick={() => setEditing(true)}>Открыть редактор</button>}
       {material && user ? <ReviewMaterialPreview key={doc.id} item={item} doc={doc} user={user}

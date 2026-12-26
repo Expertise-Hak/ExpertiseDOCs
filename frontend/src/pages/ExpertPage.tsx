@@ -5,7 +5,7 @@ import { ServerReview } from './ServerReview';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, USE_MOCK } from '../api/client';
 import { expertApi } from '../api/expert';
-import type { Assignment, ExpertCommand, ReviewInput } from '../api/expert.interface';
+import type { Assignment, AssignmentRow, ExpertCommand, ReviewInput } from '../api/expert.interface';
 import { clauses, decisions, opinionText, reviewErrors } from '../api/expertRules';
 import { DashboardPage } from './DashboardPage';
 import { DocumentPreview } from './DocumentPreview';
@@ -110,7 +110,12 @@ function FinalDecision({ item, run }: ActionProps) {
 
 export function ExpertPage() {
   const [editions, setEditions] = useState<InboxItem[]>([]);
-  const [rows, setRows] = useState<Assignment[]>([]);
+  const [rows, setRows] = useState<AssignmentRow[]>([]);
+  const [dirty, setDirty] = useState(false);
+  const [query, setQuery] = useState('');
+  const search = query.trim().toLocaleLowerCase('ru');
+  const visible = rows.filter(({ form }) =>
+    [String(form.id), form.title, form.author_name].some(value => value?.toLocaleLowerCase('ru').includes(search)));
   const [selected, select] = useState<Assignment>();
   const [documentVersions, setDocumentVersions] = useState<Record<number, number>>({});
   const [busy, setBusy] = useState(true);
@@ -119,8 +124,23 @@ export function ExpertPage() {
   const [retry, setRetry] = useState<number>();
   const request = useRef(0);
 
+  useEffect(() => {
+    if (!dirty) return;
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+
+  function navigate(id?: number) {
+    if (!dirty || confirm('Изменения мнения не сохранены. Продолжить без сохранения?')) void load(id);
+  }
+
   async function load(id?: number) {
     const current = ++request.current;
+    setDirty(false);
     setBusy(true);
     setRetry(id);
     notify('');
@@ -137,12 +157,15 @@ export function ExpertPage() {
           setDocumentVersions(card.documentVersions ?? {});
         }
       } else {
-        const items = await expertApi.list();
-        if (current === request.current) setRows(items);
-        if (!USE_MOCK) {
-          const inbox = await apiRequest<InboxItem[]>('/expert/conclusions', { cache: 'no-store' });
-          if (current === request.current) setEditions(inbox);
-        }
+        const [items, inbox] = await Promise.allSettled([
+          expertApi.list(),
+          USE_MOCK ? Promise.resolve([]) : apiRequest<InboxItem[]>('/expert/conclusions', { cache: 'no-store' }),
+        ]);
+        if (current !== request.current) return;
+        if (items.status === 'fulfilled') setRows(items.value);
+        if (inbox.status === 'fulfilled') setEditions(inbox.value);
+        if (items.status === 'rejected') throw items.reason;
+        if (inbox.status === 'rejected') throw inbox.reason;
       }
     } catch (e) {
       if (current === request.current) fail(e instanceof Error ? e.message : 'Ошибка загрузки назначений');
@@ -164,13 +187,21 @@ export function ExpertPage() {
     async function recheck() {
       try {
         const fresh = await expertApi.get(id);
-        if (active && !USE_MOCK) setDocumentVersions(fresh.documentVersions ?? {});
+        if (active && !USE_MOCK) setDocumentVersions(current => {
+          const next = { ...current };
+          for (const [file, version] of Object.entries(fresh.documentVersions ?? {}))
+            next[Number(file)] = Math.max(next[Number(file)] ?? 0, version);
+          return next;
+        });
         if (active && fresh.form.revision !== form.revision) {
           fail('Данные изменились. Обновите карточку перед продолжением.');
         }
       } catch (e) {
         if (!active) return;
-        if (e instanceof ApiError && [403,404].includes(e.status)) select(undefined);
+        if (e instanceof ApiError && [403,404].includes(e.status)) {
+          select(undefined);
+          setDirty(false);
+        }
         fail(e instanceof Error ? e.message : 'Не удалось проверить назначение');
       }
     }
@@ -202,6 +233,7 @@ export function ExpertPage() {
     fail('');
     try {
       const updated = await expertApi.execute(selected.id, selected.form.revision, cmd);
+      setDirty(false);
       select(updated);
       notify(cmd.kind === 'draft' ? 'Черновик сохранён' : cmd.kind === 'sign' ?
         'Мнение подписано и доступно секретарю' : 'Отметка по ЭЗ передана секретарю');
@@ -212,13 +244,14 @@ export function ExpertPage() {
   }
 
   return <>
-    <DashboardPage chair={selected?.isChair} />
+    <DashboardPage chair={selected?.isChair} busy={busy}
+      canLogout={() => !dirty || confirm('Выйти без сохранения изменений мнения?')} />
     <main className="requests-page secretary expert">
       <div className="requests-header">
         <h1>{selected ? 'Заявка №' + selected.form.id : 'Мои назначения'}</h1>
         <div className="certificate-actions">
-          {retry !== undefined && <button className="back-button" disabled={busy} onClick={() => load()}>← К назначениям</button>}
-          <button className="save-draft-button" disabled={busy} onClick={() => load(retry)}>Обновить</button>
+          {retry !== undefined && <button className="back-button" disabled={busy} onClick={() => navigate()}>← К назначениям</button>}
+          <button className="save-draft-button" disabled={busy} onClick={() => navigate(retry)}>Обновить</button>
         </div>
       </div>
       <p className="hint-text">{USE_MOCK ? 'Демо · подписи фиксируются вручную и не имеют юридической силы.' :
@@ -226,18 +259,18 @@ export function ExpertPage() {
       {busy && <p role="status">Обработка…</p>}
       {notice && <p className="sec-notice" role="status">{notice}</p>}
       {error && <div className="error" role="alert">{error}
-        <button className="back-button" onClick={() => load(retry)}>Обновить данные</button></div>}
+        <button className="back-button" disabled={busy} onClick={() => navigate(retry)}>Обновить данные</button></div>}
       {editions.map(item => <EditionPanel key={item.form_id + '-' + item.version}
         edition={item} item={item} refresh={() => load()} />)}
       <fieldset disabled={busy}>
         {selected ? <div key={selected.id}>
           <div className="sec-tabs"><Status f={selected.form} />{selected.notice}</div>
           {selected.commission && <a className="back-button" href="#chair-title">К проверке председателя КВЭК</a>}
-          <RecordInfo f={selected.form} />
+          <RecordInfo f={selected.form} hideContact />
           <DocumentPreview item={selected} documentVersions={documentVersions}
             onSaved={(id, version) => setDocumentVersions(current => ({ ...current, [id]: version }))} />
           {!USE_MOCK && selected.form.status === 'under_review' &&
-            <ServerReview id={selected.id} draft={selected.serverDraft} lock={setBusy}
+            <ServerReview id={selected.id} draft={selected.serverDraft} lock={setBusy} onDirty={setDirty}
               materialIds={selected.documents.filter(doc => doc.type === 'material').map(doc => doc.id)}
               documentVersions={documentVersions} onSubmitted={async () => {
               await load();
@@ -249,12 +282,16 @@ export function ExpertPage() {
             <p className="opinion-text">{selected.signed.text}</p>
           </section>}
           {USE_MOCK && selected.form.status === 'under_review' && !selected.signed &&
-            <OpinionEditor item={selected} run={run} />}
+            <div onChange={() => setDirty(true)}><OpinionEditor item={selected} run={run} /></div>}
           {USE_MOCK && selected.final && <FinalDecision item={selected} run={run} />}
           {selected.commission && <ChairPanel item={selected} approve={approve} />}
         </div> : <div className="requests-list">
           {!busy && !error && !rows.length && !editions.length && <p className="empty-state">Нет действующих назначений</p>}
-          {rows.map(item => <button key={item.id} className="request-row" onClick={() => load(item.id)}>
+          {(rows.length > 1 || query) && <label className="form-row">Поиск по назначениям
+            <input type="search" placeholder="Номер, название или автор" value={query} onChange={e => setQuery(e.target.value)} />
+          </label>}
+          {!busy && rows.length > 0 && !visible.length && <p role="status">По вашему запросу назначений нет.</p>}
+          {visible.map(item => <button key={item.id} className="request-row" onClick={() => load(item.id)}>
             <span className="request-row-main">
               <span className="request-id">№{item.form.id} · {item.form.author_name}</span>
               <span className="request-title">{item.form.title || 'Без названия'}</span>
